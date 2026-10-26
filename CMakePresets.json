@@ -1,0 +1,39 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 22,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "default",
+      "displayName": "Visual Studio 2022 x64",
+      "generator": "Visual Studio 17 2022",
+      "architecture": {
+        "value": "x64",
+        "strategy": "set"
+      },
+      "binaryDir": "${sourceDir}/build",
+      "cacheVariables": {
+        "JUCE_PATH": "C:/JUCE"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "release",
+      "displayName": "Release VST3",
+      "configurePreset": "default",
+      "configuration": "Release",
+      "targets": ["MySynth_VST3"]
+    },
+    {
+      "name": "debug",
+      "displayName": "Debug VST3",
+      "configurePreset": "default",
+      "configuration": "Debug",
+      "targets": ["MySynth_VST3"]
+    }
+  ]
+}
