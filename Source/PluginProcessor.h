@@ -9,14 +9,17 @@ public:
     static constexpr const char* paramOscWaveform = "oscWaveform";
     static constexpr const char* paramOscTune     = "oscTune";
     static constexpr const char* paramOscLevel    = "oscLevel";
+    static constexpr int stateVersion = 1;
 
     MySynthAudioProcessor();
     ~MySynthAudioProcessor() override;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override;
+    void reset() override;
     bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    void processBlockBypassed (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
 
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override;
@@ -38,15 +41,31 @@ public:
     void setStateInformation (const void* data, int sizeInBytes) override;
 
     bool isNoteActive() const noexcept { return noteIsOn.load (std::memory_order_relaxed); }
+    float getOutputPeak() const noexcept { return outputPeak.load (std::memory_order_relaxed); }
 
     juce::AudioProcessorValueTreeState& getAPVTS() noexcept { return apvts; }
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
 private:
-    void handleMidi (const juce::MidiBuffer& midiMessages);
-    void updatePhaseIncrementForCurrentNote();
-    static float renderOscillatorSample (double phaseRadians, int waveformIndex) noexcept;
+    struct HeldNote
+    {
+        int noteNumber = -1;
+        float velocity = 0.0f;
+    };
+
+    void handleMidiEvent (const juce::MidiMessage& message);
+    void pushNote (int noteNumber, float velocity);
+    void popNote (int noteNumber);
+    void clearHeldNotes();
+    void refreshVoiceFromStack (bool resetPhase);
+    void updatePhaseIncrement (float tuneSemitones);
+    void renderSamples (juce::AudioBuffer<float>& buffer, int startSample, int numSamples);
+
+    static float polyBLEP (double t, double dt) noexcept;
+    static float renderOscillatorSample (double phaseRadians,
+                                         double phaseIncrementRadians,
+                                         int waveformIndex) noexcept;
 
     juce::AudioProcessorValueTreeState apvts;
 
@@ -58,8 +77,23 @@ private:
     double currentFrequency = 440.0;
     double phase = 0.0;
     double phaseIncrement = 0.0;
+
+    static constexpr int maxHeldNotes = 32;
+    HeldNote heldNotes[maxHeldNotes];
+    int heldNoteCount = 0;
     int currentNote = -1;
+    float currentVelocity = 0.0f;
     std::atomic<bool> noteIsOn { false };
+
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> ampEnvelope;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> levelSmoothed;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> tuneSmoothed;
+
+    std::atomic<float> outputPeak { 0.0f };
+
+    static constexpr float clicklessSeconds = 0.005f;
+    static constexpr float paramSmoothSeconds = 0.02f;
+    static constexpr float outputGain = 0.2f;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MySynthAudioProcessor)
 };

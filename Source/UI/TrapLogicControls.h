@@ -102,6 +102,7 @@ public:
     void paint (juce::Graphics& g) override;
     void setCaption (juce::String newCaption);
     void setSecondaryText (juce::String newText);
+    void setWaveformIndex (int newIndex);
 
 private:
     void paintWaveform (juce::Graphics& g, juce::Rectangle<float> area) const;
@@ -111,11 +112,13 @@ private:
     void paintEffects (juce::Graphics& g, juce::Rectangle<float> area) const;
     void paintOutput (juce::Graphics& g, juce::Rectangle<float> area) const;
     void paintGrid (juce::Graphics& g, juce::Rectangle<float> area) const;
+    static float waveformValue (int waveformIndex, float phase01);
 
     Mode mode;
     juce::Colour accent;
     juce::String caption;
     juce::String secondary;
+    int waveformIndex = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (OledDisplay)
 };

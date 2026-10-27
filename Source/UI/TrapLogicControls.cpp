@@ -362,6 +362,36 @@ void OledDisplay::setSecondaryText (juce::String newText)
     repaint();
 }
 
+void OledDisplay::setWaveformIndex (int newIndex)
+{
+    const int limited = juce::jlimit (0, 3, newIndex);
+
+    if (limited == waveformIndex)
+        return;
+
+    waveformIndex = limited;
+    repaint();
+}
+
+float OledDisplay::waveformValue (int index, float phase01)
+{
+    switch (index)
+    {
+        case 1: // Saw
+            return 2.0f * phase01 - 1.0f;
+
+        case 2: // Square
+            return phase01 < 0.5f ? 1.0f : -1.0f;
+
+        case 3: // Triangle
+            return phase01 < 0.5f ? (4.0f * phase01 - 1.0f) : (3.0f - 4.0f * phase01);
+
+        case 0: // Sine
+        default:
+            return std::sin (phase01 * juce::MathConstants<float>::twoPi);
+    }
+}
+
 void OledDisplay::paintGrid (juce::Graphics& g, juce::Rectangle<float> area) const
 {
     g.setColour (TrapLogicColours::oledTrack().withAlpha (0.65f));
@@ -421,15 +451,19 @@ void OledDisplay::paintWaveform (juce::Graphics& g, juce::Rectangle<float> area)
     {
         const float t = (float) i / 64.0f;
         const float x = area.getX() + t * area.getWidth();
-        const float y = midY - std::sin (t * juce::MathConstants<float>::twoPi * 2.0f) * amp;
+        const float y = midY - waveformValue (waveformIndex, std::fmod (t * 2.0f, 1.0f)) * amp;
         if (i == 0) path.startNewSubPath (x, y);
         else        path.lineTo (x, y);
     }
 
+    const bool discontinuous = (waveformIndex == 1 || waveformIndex == 2);
+    const auto joint = discontinuous ? juce::PathStrokeType::mitered
+                                     : juce::PathStrokeType::curved;
+
     g.setColour (accent.withAlpha (0.2f));
-    g.strokePath (path, juce::PathStrokeType (3.5f, juce::PathStrokeType::curved));
+    g.strokePath (path, juce::PathStrokeType (3.5f, joint));
     g.setColour (accent.withAlpha (0.95f));
-    g.strokePath (path, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved));
+    g.strokePath (path, juce::PathStrokeType (1.4f, joint));
 }
 
 void OledDisplay::paintFilter (juce::Graphics& g, juce::Rectangle<float> area) const

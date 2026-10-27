@@ -66,6 +66,26 @@ MySynthAudioProcessorEditor::MySynthAudioProcessorEditor (MySynthAudioProcessor&
     addAndMakeVisible (master);
     addAndMakeVisible (outputMeter);
 
+    // Preview-only modules: visible but not interactive (QA: no fake functionality).
+    auto lockPreview = [] (juce::Component& c)
+    {
+        c.setInterceptsMouseClicks (false, false);
+        c.setAlpha (0.48f);
+    };
+
+    lockPreview (filterType);
+    lockPreview (cutoff);
+    lockPreview (resonance);
+    lockPreview (attack);
+    lockPreview (decay);
+    lockPreview (sustain);
+    lockPreview (release);
+    lockPreview (lfoRate);
+    lockPreview (lfoAmount);
+    lockPreview (reverb);
+    lockPreview (delay);
+    lockPreview (master);
+
     setupOscillatorAttachments();
     startTimerHz (30);
 }
@@ -84,6 +104,7 @@ void MySynthAudioProcessorEditor::updateOscDisplay (int waveformIndex)
     const int safe = juce::jlimit (0, 3, waveformIndex);
     oscDisplay.setCaption (names[safe]);
     oscDisplay.setSecondaryText ("LIVE");
+    oscDisplay.setWaveformIndex (safe);
 }
 
 void MySynthAudioProcessorEditor::setupOscillatorAttachments()
@@ -175,9 +196,9 @@ void MySynthAudioProcessorEditor::setupOscillatorAttachments()
 
 void MySynthAudioProcessorEditor::timerCallback()
 {
-    const float target = audioProcessor.isNoteActive() ? 0.72f : 0.05f;
-    displayedMeterLevel += (target - displayedMeterLevel) * 0.25f;
-    outputMeter.setLevel (displayedMeterLevel * (float) oscLevel.getValue());
+    const float peak = audioProcessor.getOutputPeak();
+    displayedMeterLevel += (peak - displayedMeterLevel) * 0.35f;
+    outputMeter.setLevel (juce::jlimit (0.0f, 1.0f, displayedMeterLevel / 0.2f));
 }
 
 void MySynthAudioProcessorEditor::paint (juce::Graphics& g)
@@ -198,7 +219,7 @@ void MySynthAudioProcessorEditor::paint (juce::Graphics& g)
         NeoHelpers::paintOledWell (g, well, 8.0f);
         g.setColour (TrapLogicColours::oledDim());
         g.setFont (NeoHelpers::oledFont (10.0f));
-        g.drawText ("TrapLogic  ·  oscillator live  ·  other modules still preview",
+        g.drawText ("TrapLogic  ·  oscillator live  ·  dimmed modules are preview-only",
                     well.reduced (14.0f, 0.0f).toNearestInt(),
                     juce::Justification::centredLeft,
                     false);

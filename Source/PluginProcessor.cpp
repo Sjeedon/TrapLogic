@@ -15,6 +15,8 @@ MySynthAudioProcessor::MySynthAudioProcessor()
     oscWaveformParam = apvts.getRawParameterValue (paramOscWaveform);
     oscTuneParam     = apvts.getRawParameterValue (paramOscTune);
     oscLevelParam    = apvts.getRawParameterValue (paramOscLevel);
+
+    apvts.state.setProperty ("stateVersion", stateVersion, nullptr);
 }
 
 MySynthAudioProcessor::~MySynthAudioProcessor() = default;
@@ -67,7 +69,7 @@ bool MySynthAudioProcessor::isMidiEffect() const
 
 double MySynthAudioProcessor::getTailLengthSeconds() const
 {
-    return 0.0;
+    return (double) clicklessSeconds;
 }
 
 int MySynthAudioProcessor::getNumPrograms()
@@ -96,11 +98,35 @@ void MySynthAudioProcessor::changeProgramName (int /*index*/, const juce::String
 void MySynthAudioProcessor::prepareToPlay (double sampleRate, int /*samplesPerBlock*/)
 {
     currentSampleRate = sampleRate > 0.0 ? sampleRate : 44100.0;
-    updatePhaseIncrementForCurrentNote();
+
+    ampEnvelope.reset (currentSampleRate, (double) clicklessSeconds);
+    levelSmoothed.reset (currentSampleRate, (double) paramSmoothSeconds);
+    tuneSmoothed.reset (currentSampleRate, (double) paramSmoothSeconds);
+
+    const float level = oscLevelParam != nullptr ? oscLevelParam->load() : 0.75f;
+    const float tune = oscTuneParam != nullptr ? oscTuneParam->load() : 0.0f;
+
+    levelSmoothed.setCurrentAndTargetValue (level);
+    tuneSmoothed.setCurrentAndTargetValue (tune);
+    ampEnvelope.setCurrentAndTargetValue (noteIsOn.load() ? 1.0f : 0.0f);
+
+    updatePhaseIncrement (tuneSmoothed.getCurrentValue());
 }
 
 void MySynthAudioProcessor::releaseResources()
 {
+}
+
+void MySynthAudioProcessor::reset()
+{
+    clearHeldNotes();
+    currentNote = -1;
+    currentVelocity = 0.0f;
+    noteIsOn.store (false, std::memory_order_relaxed);
+    phase = 0.0;
+    phaseIncrement = 0.0;
+    ampEnvelope.setCurrentAndTargetValue (0.0f);
+    outputPeak.store (0.0f, std::memory_order_relaxed);
 }
 
 bool MySynthAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -115,7 +141,7 @@ bool MySynthAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) 
     return true;
 }
 
-void MySynthAudioProcessor::updatePhaseIncrementForCurrentNote()
+void MySynthAudioProcessor::updatePhaseIncrement (float tuneSemitones)
 {
     if (currentNote < 0 || currentSampleRate <= 0.0)
     {
@@ -123,26 +149,57 @@ void MySynthAudioProcessor::updatePhaseIncrementForCurrentNote()
         return;
     }
 
-    const float tuneSemitones = oscTuneParam != nullptr ? oscTuneParam->load() : 0.0f;
     const double baseHz = juce::MidiMessage::getMidiNoteInHertz (currentNote);
-    currentFrequency = baseHz * std::pow (2.0, (double) tuneSemitones / 12.0);
+    currentFrequency = baseHz * std::exp2 ((double) tuneSemitones / 12.0);
     phaseIncrement = (twoPi * currentFrequency) / currentSampleRate;
 }
 
-float MySynthAudioProcessor::renderOscillatorSample (double phaseRadians, int waveformIndex) noexcept
+float MySynthAudioProcessor::polyBLEP (double t, double dt) noexcept
+{
+    if (dt <= 0.0)
+        return 0.0f;
+
+    if (t < dt)
+    {
+        t /= dt;
+        return (float) (t + t - t * t - 1.0);
+    }
+
+    if (t > 1.0 - dt)
+    {
+        t = (t - 1.0) / dt;
+        return (float) (t * t + t + t + 1.0);
+    }
+
+    return 0.0f;
+}
+
+float MySynthAudioProcessor::renderOscillatorSample (double phaseRadians,
+                                                     double phaseIncrementRadians,
+                                                     int waveformIndex) noexcept
 {
     const double t = phaseRadians / twoPi; // 0..1
+    const double dt = phaseIncrementRadians / twoPi;
 
     switch (waveformIndex)
     {
-        case 1: // Saw
-            return (float) (2.0 * t - 1.0);
+        case 1: // Saw (PolyBLEP)
+            return (float) (2.0 * t - 1.0) - polyBLEP (t, dt);
 
-        case 2: // Square
-            return phaseRadians < juce::MathConstants<double>::pi ? 1.0f : -1.0f;
+        case 2: // Square (PolyBLEP)
+        {
+            float value = t < 0.5 ? 1.0f : -1.0f;
+            value += polyBLEP (t, dt);
+            value -= polyBLEP (std::fmod (t + 0.5, 1.0), dt);
+            return value;
+        }
 
-        case 3: // Triangle
-            return (float) (t < 0.5 ? (4.0 * t - 1.0) : (3.0 - 4.0 * t));
+        case 3: // Triangle with PolyBLEP correction at slope flips
+        {
+            const float geometric = (float) (t < 0.5 ? (4.0 * t - 1.0) : (3.0 - 4.0 * t));
+            return geometric - 0.5f * polyBLEP (t, dt)
+                   + 0.5f * polyBLEP (std::fmod (t + 0.5, 1.0), dt);
+        }
 
         case 0: // Sine
         default:
@@ -150,34 +207,142 @@ float MySynthAudioProcessor::renderOscillatorSample (double phaseRadians, int wa
     }
 }
 
-void MySynthAudioProcessor::handleMidi (const juce::MidiBuffer& midiMessages)
+void MySynthAudioProcessor::clearHeldNotes()
 {
-    for (const auto metadata : midiMessages)
-    {
-        const auto message = metadata.getMessage();
+    heldNoteCount = 0;
+}
 
-        if (message.isNoteOn())
+void MySynthAudioProcessor::pushNote (int noteNumber, float velocity)
+{
+    for (int i = 0; i < heldNoteCount; ++i)
+    {
+        if (heldNotes[i].noteNumber == noteNumber)
         {
-            currentNote = message.getNoteNumber();
-            noteIsOn.store (true, std::memory_order_relaxed);
-            updatePhaseIncrementForCurrentNote();
-        }
-        else if (message.isNoteOff())
-        {
-            if (message.getNoteNumber() == currentNote)
-            {
-                noteIsOn.store (false, std::memory_order_relaxed);
-                currentNote = -1;
-                phaseIncrement = 0.0;
-            }
-        }
-        else if (message.isAllNotesOff() || message.isAllSoundOff())
-        {
-            noteIsOn.store (false, std::memory_order_relaxed);
-            currentNote = -1;
-            phaseIncrement = 0.0;
+            for (int j = i + 1; j < heldNoteCount; ++j)
+                heldNotes[j - 1] = heldNotes[j];
+
+            --heldNoteCount;
+            break;
         }
     }
+
+    if (heldNoteCount == maxHeldNotes)
+    {
+        for (int i = 1; i < heldNoteCount; ++i)
+            heldNotes[i - 1] = heldNotes[i];
+
+        --heldNoteCount;
+    }
+
+    heldNotes[heldNoteCount++] = { noteNumber, velocity };
+}
+
+void MySynthAudioProcessor::popNote (int noteNumber)
+{
+    for (int i = 0; i < heldNoteCount; ++i)
+    {
+        if (heldNotes[i].noteNumber == noteNumber)
+        {
+            for (int j = i + 1; j < heldNoteCount; ++j)
+                heldNotes[j - 1] = heldNotes[j];
+
+            --heldNoteCount;
+            break;
+        }
+    }
+}
+
+void MySynthAudioProcessor::refreshVoiceFromStack (bool resetPhase)
+{
+    if (heldNoteCount <= 0)
+    {
+        // Keep pitch/velocity through the clickless release tail.
+        noteIsOn.store (false, std::memory_order_relaxed);
+        ampEnvelope.setTargetValue (0.0f);
+        return;
+    }
+
+    const auto& top = heldNotes[heldNoteCount - 1];
+    currentNote = top.noteNumber;
+    currentVelocity = top.velocity;
+    noteIsOn.store (true, std::memory_order_relaxed);
+    ampEnvelope.setTargetValue (1.0f);
+
+    if (resetPhase)
+        phase = 0.0;
+
+    updatePhaseIncrement (tuneSmoothed.getCurrentValue());
+}
+
+void MySynthAudioProcessor::handleMidiEvent (const juce::MidiMessage& message)
+{
+    if (message.isNoteOn())
+    {
+        const float velocity = juce::jlimit (0.0f, 1.0f, message.getFloatVelocity());
+        pushNote (message.getNoteNumber(), velocity > 0.0f ? velocity : 1.0f);
+        refreshVoiceFromStack (true);
+    }
+    else if (message.isNoteOff())
+    {
+        popNote (message.getNoteNumber());
+        refreshVoiceFromStack (false);
+    }
+    else if (message.isAllNotesOff() || message.isAllSoundOff())
+    {
+        clearHeldNotes();
+        refreshVoiceFromStack (false);
+    }
+}
+
+void MySynthAudioProcessor::renderSamples (juce::AudioBuffer<float>& buffer, int startSample, int numSamples)
+{
+    if (numSamples <= 0)
+        return;
+
+    const int waveform = juce::jlimit (
+        0, 3, (int) std::lround (oscWaveformParam != nullptr ? oscWaveformParam->load() : 0.0f));
+
+    const auto numChannels = buffer.getNumChannels();
+    float blockPeak = outputPeak.load (std::memory_order_relaxed) * 0.92f;
+
+    for (int i = 0; i < numSamples; ++i)
+    {
+        const float tune = tuneSmoothed.getNextValue();
+        updatePhaseIncrement (tune);
+
+        const float level = levelSmoothed.getNextValue();
+        const float env = ampEnvelope.getNextValue();
+        const float amplitude = level * currentVelocity * outputGain * env;
+
+        float value = 0.0f;
+
+        if (amplitude > 1.0e-6f && currentNote >= 0)
+        {
+            value = renderOscillatorSample (phase, phaseIncrement, waveform) * amplitude;
+            phase += phaseIncrement;
+
+            while (phase >= twoPi)
+                phase -= twoPi;
+
+            while (phase < 0.0)
+                phase += twoPi;
+        }
+        else if (heldNoteCount == 0 && ! ampEnvelope.isSmoothing() && env <= 1.0e-5f)
+        {
+            currentNote = -1;
+            currentVelocity = 0.0f;
+            phaseIncrement = 0.0;
+        }
+
+        blockPeak = juce::jmax (blockPeak, std::abs (value));
+
+        const int sampleIndex = startSample + i;
+
+        for (int channel = 0; channel < numChannels; ++channel)
+            buffer.setSample (channel, sampleIndex, value);
+    }
+
+    outputPeak.store (blockPeak, std::memory_order_relaxed);
 }
 
 void MySynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)
@@ -185,32 +350,43 @@ void MySynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
     juce::ScopedNoDenormals noDenormals;
 
     buffer.clear();
-    handleMidi (midiMessages);
 
-    if (! noteIsOn.load (std::memory_order_relaxed) || currentNote < 0)
-        return;
+    const float levelTarget = oscLevelParam != nullptr ? oscLevelParam->load() : 0.75f;
+    const float tuneTarget = oscTuneParam != nullptr ? oscTuneParam->load() : 0.0f;
+    levelSmoothed.setTargetValue (levelTarget);
+    tuneSmoothed.setTargetValue (tuneTarget);
 
-    // Keep pitch current if tune is automated while a note is held.
-    updatePhaseIncrementForCurrentNote();
+    const int numSamples = buffer.getNumSamples();
+    int samplePos = 0;
 
-    const int waveform = juce::jlimit (0, 3, (int) std::lround (oscWaveformParam != nullptr ? oscWaveformParam->load() : 0.0f));
-    const float level = oscLevelParam != nullptr ? oscLevelParam->load() : 0.75f;
-    const float amplitude = level * 0.2f;
-
-    const auto numSamples = buffer.getNumSamples();
-    const auto numChannels = buffer.getNumChannels();
-
-    for (int sample = 0; sample < numSamples; ++sample)
+    for (const auto metadata : midiMessages)
     {
-        const auto value = renderOscillatorSample (phase, waveform) * amplitude;
-        phase += phaseIncrement;
+        const int eventPos = juce::jlimit (0, numSamples, metadata.samplePosition);
 
-        if (phase >= twoPi)
-            phase -= twoPi;
+        if (eventPos > samplePos)
+            renderSamples (buffer, samplePos, eventPos - samplePos);
 
-        for (int channel = 0; channel < numChannels; ++channel)
-            buffer.setSample (channel, sample, value);
+        handleMidiEvent (metadata.getMessage());
+        samplePos = eventPos;
     }
+
+    if (samplePos < numSamples)
+        renderSamples (buffer, samplePos, numSamples - samplePos);
+
+    // Keep rendering through the clickless release tail after the last note-off.
+    if (! noteIsOn.load (std::memory_order_relaxed)
+        && ! ampEnvelope.isSmoothing()
+        && ampEnvelope.getCurrentValue() <= 1.0e-5f)
+    {
+        ampEnvelope.setCurrentAndTargetValue (0.0f);
+    }
+}
+
+void MySynthAudioProcessor::processBlockBypassed (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)
+{
+    juce::ignoreUnused (midiMessages);
+    buffer.clear();
+    outputPeak.store (0.0f, std::memory_order_relaxed);
 }
 
 bool MySynthAudioProcessor::hasEditor() const
@@ -225,15 +401,24 @@ juce::AudioProcessorEditor* MySynthAudioProcessor::createEditor()
 
 void MySynthAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
-    if (auto xml = apvts.copyState().createXml())
+    auto state = apvts.copyState();
+    state.setProperty ("stateVersion", stateVersion, nullptr);
+
+    if (auto xml = state.createXml())
         copyXmlToBinary (*xml, destData);
 }
 
 void MySynthAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
     if (auto xml = getXmlFromBinary (data, sizeInBytes))
+    {
         if (xml->hasTagName (apvts.state.getType()))
-            apvts.replaceState (juce::ValueTree::fromXml (*xml));
+        {
+            auto tree = juce::ValueTree::fromXml (*xml);
+            apvts.replaceState (tree);
+            apvts.state.setProperty ("stateVersion", stateVersion, nullptr);
+        }
+    }
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
