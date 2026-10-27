@@ -1,0 +1,136 @@
+#pragma once
+
+#include <juce_gui_basics/juce_gui_basics.h>
+#include "NeoHelpers.h"
+
+//==============================================================================
+class NeoPanel : public juce::Component
+{
+public:
+    NeoPanel (juce::String titleToUse, juce::Colour accentToUse);
+
+    void paint (juce::Graphics& g) override;
+
+    juce::Rectangle<int> getContentBounds() const;
+    juce::Colour getAccent() const { return accent; }
+
+private:
+    juce::String title;
+    juce::Colour accent;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (NeoPanel)
+};
+
+//==============================================================================
+class NeoKnob : public juce::Component
+{
+public:
+    enum class SizeHint { Secondary, Primary };
+
+    NeoKnob (juce::String labelToUse,
+             juce::Colour accentToUse,
+             double minValue = 0.0,
+             double maxValue = 1.0,
+             double initialValue = 0.5,
+             juce::String valueSuffix = {},
+             SizeHint sizeHint = SizeHint::Secondary);
+
+    void paint (juce::Graphics& g) override;
+    void mouseDown (const juce::MouseEvent& e) override;
+    void mouseDrag (const juce::MouseEvent& e) override;
+    void mouseUp (const juce::MouseEvent& e) override;
+    void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
+
+    double getValue() const { return value; }
+    double getMinimum() const { return minimum; }
+    double getMaximum() const { return maximum; }
+    void setValue (double newValue, bool sendNotification = true);
+
+    std::function<void()> onDragStart;
+    std::function<void (double)> onValueChange;
+    std::function<void()> onDragEnd;
+
+private:
+    void updateFromDrag (const juce::MouseEvent& e);
+    float getNormalised() const;
+    juce::String formatValue() const;
+
+    juce::String label;
+    juce::Colour accent;
+    juce::String suffix;
+    SizeHint sizeHint = SizeHint::Secondary;
+    double minimum = 0.0;
+    double maximum = 1.0;
+    double value = 0.5;
+    double dragStartValue = 0.5;
+    int dragStartY = 0;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (NeoKnob)
+};
+
+//==============================================================================
+class NeoSelector : public juce::Component
+{
+public:
+    NeoSelector (juce::StringArray optionsToUse, juce::Colour accentToUse, int initialIndex = 0);
+
+    void paint (juce::Graphics& g) override;
+    void mouseDown (const juce::MouseEvent& e) override;
+
+    int getSelectedIndex() const { return selected; }
+    juce::String getSelectedText() const;
+    void setSelectedIndex (int newIndex, bool sendNotification = true);
+
+    std::function<void (int)> onSelectionChanged;
+
+private:
+    juce::StringArray options;
+    juce::Colour accent;
+    int selected = 0;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (NeoSelector)
+};
+
+//==============================================================================
+class OledDisplay : public juce::Component
+{
+public:
+    enum class Mode { Waveform, Filter, Envelope, Lfo, Effects, Output };
+
+    OledDisplay (Mode modeToUse, juce::Colour accentToUse);
+
+    void paint (juce::Graphics& g) override;
+    void setCaption (juce::String newCaption);
+    void setSecondaryText (juce::String newText);
+
+private:
+    void paintWaveform (juce::Graphics& g, juce::Rectangle<float> area) const;
+    void paintFilter (juce::Graphics& g, juce::Rectangle<float> area) const;
+    void paintEnvelope (juce::Graphics& g, juce::Rectangle<float> area) const;
+    void paintLfo (juce::Graphics& g, juce::Rectangle<float> area) const;
+    void paintEffects (juce::Graphics& g, juce::Rectangle<float> area) const;
+    void paintOutput (juce::Graphics& g, juce::Rectangle<float> area) const;
+    void paintGrid (juce::Graphics& g, juce::Rectangle<float> area) const;
+
+    Mode mode;
+    juce::Colour accent;
+    juce::String caption;
+    juce::String secondary;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (OledDisplay)
+};
+
+//==============================================================================
+class OutputMeter : public juce::Component
+{
+public:
+    OutputMeter() = default;
+
+    void paint (juce::Graphics& g) override;
+    void setLevel (float newLevel);
+
+private:
+    float level = 0.0f;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (OutputMeter)
+};

@@ -35,6 +35,10 @@ target_sources(MySynth
         Source/PluginProcessor.h
         Source/PluginEditor.cpp
         Source/PluginEditor.h
+        Source/UI/TrapLogicControls.cpp
+        Source/UI/TrapLogicControls.h
+        Source/UI/TrapLogicColours.h
+        Source/UI/NeoHelpers.h
 )
 
 target_compile_definitions(MySynth
