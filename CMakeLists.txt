@@ -60,8 +60,11 @@ target_link_libraries(MySynth
         juce::juce_recommended_warning_flags
 )
 
-# Offline numeric check for filter headroom and panic silence. Not part of the plugin.
-add_executable(FilterLevelCheck tools/FilterLevelCheck.cpp)
+# Offline numeric check for filter headroom and panic silence.
+# EXCLUDE_FROM_ALL keeps it out of the default build, including the Visual Studio
+# "Build Solution" target, so a check-only link failure cannot fail the VST3 build.
+# Build it explicitly with: cmake --build <build> --target FilterLevelCheck
+add_executable(FilterLevelCheck EXCLUDE_FROM_ALL tools/FilterLevelCheck.cpp)
 target_link_libraries(FilterLevelCheck
     PRIVATE
         MySynth
