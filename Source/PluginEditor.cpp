@@ -214,6 +214,7 @@ void MySynthAudioProcessorEditor::setupFilterAttachments()
         [this] (float newValue)
         {
             cutoff.setValue ((double) newValue, false);
+            updateFilterDisplay();
         },
         nullptr);
 
@@ -240,6 +241,7 @@ void MySynthAudioProcessorEditor::setupFilterAttachments()
         [this] (float newValue)
         {
             resonance.setValue ((double) newValue, false);
+            updateFilterDisplay();
         },
         nullptr);
 
@@ -271,9 +273,10 @@ void MySynthAudioProcessorEditor::attachKnob (juce::RangedAudioParameter& parame
 {
     attachment = std::make_unique<juce::ParameterAttachment> (
         parameter,
-        [&knob] (float newValue)
+        [this, &knob] (float newValue)
         {
             knob.setValue ((double) newValue, false);
+            updateEnvelopeDisplay();
         },
         nullptr);
 
@@ -335,6 +338,39 @@ void MySynthAudioProcessorEditor::timerCallback()
         displayedMeterLevel += (peak - displayedMeterLevel) * 0.35f;
 
     outputMeter.setLevel (juce::jlimit (0.0f, 1.0f, displayedMeterLevel / 0.2f));
+
+    // Sample rate is not a parameter. The filter trace depends on it through
+    // the bilinear warp, so pick it up here when the host changes it.
+    const double reportedRate = audioProcessor.getSampleRate();
+    const double safeRate = (reportedRate >= 8000.0 && reportedRate <= 768000.0)
+                                ? reportedRate
+                                : 44100.0;
+
+    if (std::abs (safeRate - displayedFilterSampleRate) >= 0.5)
+    {
+        displayedFilterSampleRate = safeRate;
+        updateFilterDisplay();
+    }
+}
+
+void MySynthAudioProcessorEditor::updateFilterDisplay()
+{
+    const double reportedRate = audioProcessor.getSampleRate();
+    const double safeRate = (reportedRate >= 8000.0 && reportedRate <= 768000.0)
+                                ? reportedRate
+                                : 44100.0;
+
+    filterDisplay.setFilterResponse ((float) cutoff.getValue(),
+                                     (float) resonance.getValue(),
+                                     safeRate);
+}
+
+void MySynthAudioProcessorEditor::updateEnvelopeDisplay()
+{
+    envDisplay.setEnvelopeShape ((float) attack.getValue(),
+                                 (float) decay.getValue(),
+                                 (float) sustain.getValue(),
+                                 (float) release.getValue());
 }
 
 void MySynthAudioProcessorEditor::paint (juce::Graphics& g)
@@ -390,7 +426,9 @@ void MySynthAudioProcessorEditor::paintHeader (juce::Graphics& g, juce::Rectangl
     g.setFont (NeoHelpers::oledFont (12.0f));
     g.drawText ("Default Preset", preset.toNearestInt(), juce::Justification::centred, false);
 
-    // Nav placeholders
+    // Nav placeholders. Same inactive treatment as the preview-only controls,
+    // which call setAlpha (0.48f). Painted glyphs have no component, so the
+    // alpha is applied to this layer. They stay non-clickable.
     auto drawNav = [&g] (juce::Rectangle<float> r, const char* glyph)
     {
         g.setColour (TrapLogicColours::oledPanel());
@@ -400,8 +438,10 @@ void MySynthAudioProcessorEditor::paintHeader (juce::Graphics& g, juce::Rectangl
         g.drawText (glyph, r.toNearestInt(), juce::Justification::centred, false);
     };
 
+    g.beginTransparencyLayer (0.48f);
     drawNav ({ bounds.getRight() - 78.0f, bounds.getCentreY() - 12.0f, 28.0f, 24.0f }, "<");
     drawNav ({ bounds.getRight() - 42.0f, bounds.getCentreY() - 12.0f, 28.0f, 24.0f }, ">");
+    g.endTransparencyLayer();
 }
 
 void MySynthAudioProcessorEditor::paintSectionIndex (juce::Graphics& g, juce::Rectangle<int> area) const
