@@ -273,6 +273,29 @@ float MySynthAudioProcessor::polyBLEP (double t, double dt) noexcept
     return 0.0f;
 }
 
+double MySynthAudioProcessor::integratedPolyBLEP (double t, double dt) noexcept
+{
+    if (dt <= 0.0)
+        return 0.0;
+
+    // Antiderivative of polyBLEP, joined across the wrap so the correction
+    // stays next to the discontinuity instead of leaving a DC pedestal.
+    if (t < dt)
+    {
+        const double u = t / dt;
+        const double u2 = u * u;
+        return dt * ((1.0 / 3.0) + u2 - (u2 * u) / 3.0 - u);
+    }
+
+    if (t > 1.0 - dt)
+    {
+        const double u1 = (t - 1.0) / dt + 1.0;
+        return dt * (u1 * u1 * u1) / 3.0;
+    }
+
+    return 0.0;
+}
+
 float MySynthAudioProcessor::renderOscillatorSample (double phaseRadians,
                                                      double phaseIncrementRadians,
                                                      int waveformIndex) noexcept
@@ -293,11 +316,19 @@ float MySynthAudioProcessor::renderOscillatorSample (double phaseRadians,
             return value;
         }
 
-        case 3: // Triangle with PolyBLEP correction at slope flips
+        case 3: // Triangle, integral of the PolyBLEP square (PolyBLAMP corners)
         {
-            const float geometric = (float) (t < 0.5 ? (4.0 * t - 1.0) : (3.0 - 4.0 * t));
-            return geometric - 0.5f * polyBLEP (t, dt)
-                   + 0.5f * polyBLEP (std::fmod (t + 0.5, 1.0), dt);
+            // PolyBLEP cancels a step. These corners are slope breaks (±8),
+            // so a PolyBLEP term spikes them to about ±1.5. Integrate the
+            // square's residual instead: d(tri)/dt = 4 * square(±1).
+            const double naive = t < 0.5 ? (4.0 * t - 1.0) : (3.0 - 4.0 * t);
+
+            if (dt <= 0.0 || dt >= 0.5)
+                return (float) naive;
+
+            const double blamp = 4.0 * integratedPolyBLEP (t, dt)
+                               - 4.0 * integratedPolyBLEP (std::fmod (t + 0.5, 1.0), dt);
+            return (float) (naive + blamp);
         }
 
         case 0: // Sine
@@ -509,8 +540,19 @@ void MySynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
 
 void MySynthAudioProcessor::processBlockBypassed (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)
 {
-    juce::ignoreUnused (midiMessages);
+    // Bypass still receives MIDI. Ignoring it drops a note-off, and the note
+    // is still held when the host un-bypasses.
     buffer.clear();
+
+    for (const auto metadata : midiMessages)
+        handleMidiEvent (metadata.getMessage());
+
+    noteIsOn.store (heldNoteCount > 0, std::memory_order_relaxed);
+
+    // Nothing is rendered here, so the 5 ms amp ramp would not move and would
+    // come out as a tail after bypass. Sit on the stack's steady level instead.
+    ampEnvelope.setCurrentAndTargetValue (heldNoteCount > 0 ? 1.0f : 0.0f);
+
     lowpassFilter.reset();
     outputPeak.store (0.0f, std::memory_order_relaxed);
 }

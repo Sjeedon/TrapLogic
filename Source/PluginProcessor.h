@@ -46,6 +46,11 @@ public:
     bool isNoteActive() const noexcept { return noteIsOn.load (std::memory_order_relaxed); }
     float getOutputPeak() const noexcept { return outputPeak.load (std::memory_order_relaxed); }
 
+    // One oscillator sample, about ±1. The offline level check calls this directly.
+    static float renderOscillatorSample (double phaseRadians,
+                                         double phaseIncrementRadians,
+                                         int waveformIndex) noexcept;
+
     juce::AudioProcessorValueTreeState& getAPVTS() noexcept { return apvts; }
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
@@ -69,9 +74,8 @@ private:
     void renderSamples (juce::AudioBuffer<float>& buffer, int startSample, int numSamples);
 
     static float polyBLEP (double t, double dt) noexcept;
-    static float renderOscillatorSample (double phaseRadians,
-                                         double phaseIncrementRadians,
-                                         int waveformIndex) noexcept;
+    // Integral of polyBLEP across one discontinuity. Zero outside a one-sample neighbourhood.
+    static double integratedPolyBLEP (double t, double dt) noexcept;
 
     juce::AudioProcessorValueTreeState apvts;
 
