@@ -26,6 +26,7 @@ class NeoKnob : public juce::Component
 {
 public:
     enum class SizeHint { Secondary, Primary };
+    enum class Mapping { Linear, Logarithmic };
 
     NeoKnob (juce::String labelToUse,
              juce::Colour accentToUse,
@@ -33,7 +34,8 @@ public:
              double maxValue = 1.0,
              double initialValue = 0.5,
              juce::String valueSuffix = {},
-             SizeHint sizeHint = SizeHint::Secondary);
+             SizeHint sizeHint = SizeHint::Secondary,
+             Mapping mapping = Mapping::Linear);
 
     void paint (juce::Graphics& g) override;
     void mouseDown (const juce::MouseEvent& e) override;
@@ -53,16 +55,19 @@ public:
 private:
     void updateFromDrag (const juce::MouseEvent& e);
     float getNormalised() const;
+    double normalisedFromValue (double v) const;
+    double valueFromNormalised (double proportion) const;
     juce::String formatValue() const;
 
     juce::String label;
     juce::Colour accent;
     juce::String suffix;
     SizeHint sizeHint = SizeHint::Secondary;
+    Mapping mapping = Mapping::Linear;
     double minimum = 0.0;
     double maximum = 1.0;
     double value = 0.5;
-    double dragStartValue = 0.5;
+    double dragStartNormalised = 0.5;
     int dragStartY = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (NeoKnob)

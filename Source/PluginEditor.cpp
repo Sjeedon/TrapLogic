@@ -20,7 +20,7 @@ MySynthAudioProcessorEditor::MySynthAudioProcessorEditor (MySynthAudioProcessor&
 
     oscDisplay.setCaption ("OSC");
     filterDisplay.setCaption ("FILTER");
-    filterDisplay.setSecondaryText ("PREVIEW");
+    filterDisplay.setSecondaryText ("LP");
     envDisplay.setCaption ("ENV");
     envDisplay.setSecondaryText ("PREVIEW");
     modDisplay.setCaption ("LFO");
@@ -67,6 +67,8 @@ MySynthAudioProcessorEditor::MySynthAudioProcessorEditor (MySynthAudioProcessor&
     addAndMakeVisible (outputMeter);
 
     // Preview-only modules: visible but not interactive (QA: no fake functionality).
+    // Cutoff and resonance are live. The LP/BP/HP selector stays locked because
+    // only the low-pass is implemented.
     auto lockPreview = [] (juce::Component& c)
     {
         c.setInterceptsMouseClicks (false, false);
@@ -74,8 +76,6 @@ MySynthAudioProcessorEditor::MySynthAudioProcessorEditor (MySynthAudioProcessor&
     };
 
     lockPreview (filterType);
-    lockPreview (cutoff);
-    lockPreview (resonance);
     lockPreview (attack);
     lockPreview (decay);
     lockPreview (sustain);
@@ -87,6 +87,7 @@ MySynthAudioProcessorEditor::MySynthAudioProcessorEditor (MySynthAudioProcessor&
     lockPreview (master);
 
     setupOscillatorAttachments();
+    setupFilterAttachments();
     startTimerHz (30);
 }
 
@@ -96,6 +97,8 @@ MySynthAudioProcessorEditor::~MySynthAudioProcessorEditor()
     waveAttachment.reset();
     tuneAttachment.reset();
     levelAttachment.reset();
+    cutoffAttachment.reset();
+    resonanceAttachment.reset();
 }
 
 void MySynthAudioProcessorEditor::updateOscDisplay (int waveformIndex)
@@ -194,6 +197,73 @@ void MySynthAudioProcessorEditor::setupOscillatorAttachments()
     levelAttachment->sendInitialUpdate();
 }
 
+void MySynthAudioProcessorEditor::setupFilterAttachments()
+{
+    auto& apvts = audioProcessor.getAPVTS();
+
+    auto* cutoffParam = dynamic_cast<juce::RangedAudioParameter*> (
+        apvts.getParameter (MySynthAudioProcessor::paramFilterCutoff));
+    auto* resonanceParam = dynamic_cast<juce::RangedAudioParameter*> (
+        apvts.getParameter (MySynthAudioProcessor::paramFilterResonance));
+
+    jassert (cutoffParam != nullptr && resonanceParam != nullptr);
+
+    cutoffAttachment = std::make_unique<juce::ParameterAttachment> (
+        *cutoffParam,
+        [this] (float newValue)
+        {
+            cutoff.setValue ((double) newValue, false);
+        },
+        nullptr);
+
+    cutoff.onDragStart = [this]
+    {
+        if (cutoffAttachment != nullptr)
+            cutoffAttachment->beginGesture();
+    };
+
+    cutoff.onValueChange = [this] (double newValue)
+    {
+        if (cutoffAttachment != nullptr)
+            cutoffAttachment->setValueAsPartOfGesture ((float) newValue);
+    };
+
+    cutoff.onDragEnd = [this]
+    {
+        if (cutoffAttachment != nullptr)
+            cutoffAttachment->endGesture();
+    };
+
+    resonanceAttachment = std::make_unique<juce::ParameterAttachment> (
+        *resonanceParam,
+        [this] (float newValue)
+        {
+            resonance.setValue ((double) newValue, false);
+        },
+        nullptr);
+
+    resonance.onDragStart = [this]
+    {
+        if (resonanceAttachment != nullptr)
+            resonanceAttachment->beginGesture();
+    };
+
+    resonance.onValueChange = [this] (double newValue)
+    {
+        if (resonanceAttachment != nullptr)
+            resonanceAttachment->setValueAsPartOfGesture ((float) newValue);
+    };
+
+    resonance.onDragEnd = [this]
+    {
+        if (resonanceAttachment != nullptr)
+            resonanceAttachment->endGesture();
+    };
+
+    cutoffAttachment->sendInitialUpdate();
+    resonanceAttachment->sendInitialUpdate();
+}
+
 void MySynthAudioProcessorEditor::timerCallback()
 {
     const float peak = audioProcessor.getOutputPeak();
@@ -219,7 +289,7 @@ void MySynthAudioProcessorEditor::paint (juce::Graphics& g)
         NeoHelpers::paintOledWell (g, well, 8.0f);
         g.setColour (TrapLogicColours::oledDim());
         g.setFont (NeoHelpers::oledFont (10.0f));
-        g.drawText ("TrapLogic  ·  oscillator live  ·  dimmed modules are preview-only",
+        g.drawText ("TrapLogic  ·  oscillator + low-pass live  ·  dimmed modules are preview-only",
                     well.reduced (14.0f, 0.0f).toNearestInt(),
                     juce::Justification::centredLeft,
                     false);

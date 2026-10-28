@@ -50,11 +50,13 @@ NeoKnob::NeoKnob (juce::String labelToUse,
                   double maxValue,
                   double initialValue,
                   juce::String valueSuffix,
-                  SizeHint hint)
+                  SizeHint hint,
+                  Mapping mappingToUse)
     : label (std::move (labelToUse)),
       accent (accentToUse),
       suffix (std::move (valueSuffix)),
       sizeHint (hint),
+      mapping (mappingToUse),
       minimum (minValue),
       maximum (maxValue),
       value (juce::jlimit (minValue, maxValue, initialValue))
@@ -63,10 +65,30 @@ NeoKnob::NeoKnob (juce::String labelToUse,
 
 float NeoKnob::getNormalised() const
 {
-    if (maximum <= minimum)
-        return 0.0f;
+    return (float) normalisedFromValue (value);
+}
 
-    return (float) ((value - minimum) / (maximum - minimum));
+double NeoKnob::normalisedFromValue (double v) const
+{
+    v = juce::jlimit (minimum, maximum, v);
+
+    if (maximum <= minimum)
+        return 0.0;
+
+    if (mapping == Mapping::Logarithmic && minimum > 0.0 && v > 0.0)
+        return std::log (v / minimum) / std::log (maximum / minimum);
+
+    return (v - minimum) / (maximum - minimum);
+}
+
+double NeoKnob::valueFromNormalised (double proportion) const
+{
+    proportion = juce::jlimit (0.0, 1.0, proportion);
+
+    if (mapping == Mapping::Logarithmic && minimum > 0.0 && maximum > minimum)
+        return minimum * std::pow (maximum / minimum, proportion);
+
+    return minimum + (maximum - minimum) * proportion;
 }
 
 juce::String NeoKnob::formatValue() const
@@ -235,7 +257,7 @@ void NeoKnob::paint (juce::Graphics& g)
 void NeoKnob::mouseDown (const juce::MouseEvent& e)
 {
     dragStartY = e.y;
-    dragStartValue = value;
+    dragStartNormalised = normalisedFromValue (value);
 
     if (onDragStart)
         onDragStart();
@@ -257,8 +279,7 @@ void NeoKnob::mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDet
     if (onDragStart)
         onDragStart();
 
-    const auto range = maximum - minimum;
-    setValue (value + (double) wheel.deltaY * range * 0.08, true);
+    setValue (valueFromNormalised (normalisedFromValue (value) + (double) wheel.deltaY * 0.08), true);
 
     if (onDragEnd)
         onDragEnd();
@@ -266,9 +287,8 @@ void NeoKnob::mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDet
 
 void NeoKnob::updateFromDrag (const juce::MouseEvent& e)
 {
-    const auto range = maximum - minimum;
     const auto delta = (double) (dragStartY - e.y) / 145.0;
-    setValue (dragStartValue + delta * range, true);
+    setValue (valueFromNormalised (dragStartNormalised + delta), true);
 }
 
 //==============================================================================
