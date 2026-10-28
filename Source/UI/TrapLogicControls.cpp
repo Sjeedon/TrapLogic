@@ -718,7 +718,7 @@ void OledDisplay::paintEnvelope (juce::Graphics& g, juce::Rectangle<float> area)
     constexpr float minStagePx = 4.0f;
     const float logSpan = std::log (maxSeconds / minSeconds);
 
-    const auto logNorm = [logSpan] (float seconds)
+    const auto logNorm = [logSpan, minSeconds, maxSeconds] (float seconds)
     {
         const float clamped = juce::jlimit (minSeconds, maxSeconds, seconds);
         return std::log (clamped / minSeconds) / logSpan;
@@ -731,7 +731,7 @@ void OledDisplay::paintEnvelope (juce::Graphics& g, juce::Rectangle<float> area)
     const float logRelease = logNorm (envReleaseSeconds);
     const float logSum = logAttack + logDecay + logRelease;
 
-    const auto share = [variable, logSum] (float weight)
+    const auto share = [variable, logSum, minStagePx] (float weight)
     {
         return minStagePx + (logSum > 0.0f ? variable * (weight / logSum) : 0.0f);
     };
