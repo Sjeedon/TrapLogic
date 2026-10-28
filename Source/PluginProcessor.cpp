@@ -323,7 +323,18 @@ juce::AudioProcessorValueTreeState::ParameterLayout MySynthAudioProcessor::creat
         0.2f));
 
     const auto timeRange = logarithmicSeconds (envTimeMinSeconds, envTimeMaxSeconds);
-    const auto timeAttributes = juce::AudioParameterFloatAttributes().withLabel ("s");
+    // The unit switches between ms and s, so it lives in the value text.
+    // A fixed "s" label would be drawn again by the host ("5 ms s").
+    const auto timeAttributes = juce::AudioParameterFloatAttributes()
+        .withStringFromValueFunction ([] (float value, int maximumStringLength)
+        {
+            const auto text = NeoKnob::formatEnvelopeSeconds ((double) value);
+            return maximumStringLength > 0 ? text.substring (0, maximumStringLength) : text;
+        })
+        .withValueFromStringFunction ([] (const juce::String& text)
+        {
+            return NeoKnob::parseEnvelopeSeconds (text);
+        });
 
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { paramEnvAttack, 1 },

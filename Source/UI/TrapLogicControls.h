@@ -28,6 +28,10 @@ public:
     enum class SizeHint { Secondary, Primary };
     enum class Mapping { Linear, Logarithmic };
 
+    // Envelope times are stored in seconds. Under 100 ms the readout switches
+    // to milliseconds so 1 ms does not draw as "0.00 s".
+    enum class Readout { Standard, EnvelopeSeconds };
+
     NeoKnob (juce::String labelToUse,
              juce::Colour accentToUse,
              double minValue = 0.0,
@@ -35,7 +39,12 @@ public:
              double initialValue = 0.5,
              juce::String valueSuffix = {},
              SizeHint sizeHint = SizeHint::Secondary,
-             Mapping mapping = Mapping::Linear);
+             Mapping mapping = Mapping::Linear,
+             Readout readout = Readout::Standard);
+
+    // Shared with the host parameter text so the knob and the host match.
+    static juce::String formatEnvelopeSeconds (double seconds);
+    static float parseEnvelopeSeconds (const juce::String& text);
 
     void paint (juce::Graphics& g) override;
     void mouseDown (const juce::MouseEvent& e) override;
@@ -64,6 +73,7 @@ private:
     juce::String suffix;
     SizeHint sizeHint = SizeHint::Secondary;
     Mapping mapping = Mapping::Linear;
+    Readout readout = Readout::Standard;
     double minimum = 0.0;
     double maximum = 1.0;
     double value = 0.5;
@@ -109,6 +119,14 @@ public:
     void setSecondaryText (juce::String newText);
     void setWaveformIndex (int newIndex);
 
+    // Real parameter values for the live filter and envelope traces.
+    // Call from the message thread. Repaints only when a value changes.
+    void setFilterResponse (float cutoffHz, float resonance, double sampleRate);
+    void setEnvelopeShape (float attackSeconds,
+                           float decaySeconds,
+                           float sustainLevel,
+                           float releaseSeconds);
+
 private:
     void paintWaveform (juce::Graphics& g, juce::Rectangle<float> area) const;
     void paintFilter (juce::Graphics& g, juce::Rectangle<float> area) const;
@@ -124,6 +142,15 @@ private:
     juce::String caption;
     juce::String secondary;
     int waveformIndex = 0;
+
+    // Defaults match the parameter defaults so the first paint is already in range.
+    float filterCutoffHz = 8000.0f;
+    float filterResonance = 0.2f;
+    double filterSampleRate = 44100.0;
+    float envAttackSeconds = 0.005f;
+    float envDecaySeconds = 0.250f;
+    float envSustainLevel = 0.700f;
+    float envReleaseSeconds = 0.350f;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (OledDisplay)
 };
