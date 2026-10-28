@@ -390,7 +390,9 @@ void MySynthAudioProcessorEditor::paintHeader (juce::Graphics& g, juce::Rectangl
     g.setFont (NeoHelpers::oledFont (12.0f));
     g.drawText ("Default Preset", preset.toNearestInt(), juce::Justification::centred, false);
 
-    // Nav placeholders
+    // Nav placeholders. Same inactive treatment as the preview-only controls,
+    // which call setAlpha (0.48f). Painted glyphs have no component, so the
+    // alpha is applied to this layer. They stay non-clickable.
     auto drawNav = [&g] (juce::Rectangle<float> r, const char* glyph)
     {
         g.setColour (TrapLogicColours::oledPanel());
@@ -400,8 +402,10 @@ void MySynthAudioProcessorEditor::paintHeader (juce::Graphics& g, juce::Rectangl
         g.drawText (glyph, r.toNearestInt(), juce::Justification::centred, false);
     };
 
+    g.beginTransparencyLayer (0.48f);
     drawNav ({ bounds.getRight() - 78.0f, bounds.getCentreY() - 12.0f, 28.0f, 24.0f }, "<");
     drawNav ({ bounds.getRight() - 42.0f, bounds.getCentreY() - 12.0f, 28.0f, 24.0f }, ">");
+    g.endTransparencyLayer();
 }
 
 void MySynthAudioProcessorEditor::paintSectionIndex (juce::Graphics& g, juce::Rectangle<int> area) const
