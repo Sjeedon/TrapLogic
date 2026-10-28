@@ -14,10 +14,8 @@
         "value": "x64",
         "strategy": "set"
       },
-      "binaryDir": "${sourceDir}/build",
-      "cacheVariables": {
-        "JUCE_PATH": "C:/JUCE"
-      }
+      "description": "Requires CMake 4.2 or newer for the Visual Studio 18 2026 generator. JUCE is the tag pinned in CMakeLists.txt. Pass -DJUCE_PATH= to use a local checkout instead.",
+      "binaryDir": "${sourceDir}/build"
     }
   ],
   "buildPresets": [

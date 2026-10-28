@@ -1,17 +1,44 @@
 ﻿cmake_minimum_required(VERSION 3.22)
 
-project(MySynth VERSION 0.1.0)
+# JUCE 9 compiles C sources and its CMakeLists refuses to configure unless C
+# was already enabled by the parent project ("Add 'C' to your project's LANGUAGES.").
+project(MySynth VERSION 0.1.0 LANGUAGES C CXX)
 
-# External JUCE checkout (override with -DJUCE_PATH=... or a CMake preset).
-set(JUCE_PATH "C:/JUCE" CACHE PATH "Path to the JUCE framework")
+# Pinned JUCE release: tag 9.0.0
+# Commit: f8f8864172464b9adf9eba6101e1f784838d1597
+#
+# NeoHelpers.h calls FontOptions::withStyleFlags. That method was added in
+# a66ace082f65c0aba0f44c1adb936e9bbf4f00c4 (2026-05-21) and is absent from every
+# 8.0.x tag through 8.0.15, so 8.0.10 does not compile this project. 9.0.0 is
+# the oldest tag that contains it.
+#
+# The default is that tag, fetched by FetchContent. GIT_SHALLOW is safe here
+# because 9.0.0 is a tag, not a bare commit hash. Pass -DJUCE_PATH=/path/to/JUCE
+# to use a local checkout instead. CMakePresets.json does not set JUCE_PATH, so
+# the Visual Studio 2026 preset uses this pin. That preset requires CMake 4.2
+# or newer (the Visual Studio 18 2026 generator).
+set(JUCE_PATH "" CACHE PATH "Local JUCE checkout. Empty fetches the pinned 9.0.0 tag.")
 
-if (NOT EXISTS "${JUCE_PATH}/CMakeLists.txt")
-    message(FATAL_ERROR
-        "JUCE not found at '${JUCE_PATH}'. "
-        "Set -DJUCE_PATH= to your JUCE framework directory.")
+if (JUCE_PATH)
+    if (NOT EXISTS "${JUCE_PATH}/CMakeLists.txt")
+        message(FATAL_ERROR
+            "JUCE not found at '${JUCE_PATH}'. "
+            "Set -DJUCE_PATH= to a JUCE checkout, or leave it empty to fetch the pinned 9.0.0 tag.")
+    endif()
+
+    message(STATUS "Using local JUCE checkout: ${JUCE_PATH}")
+    add_subdirectory("${JUCE_PATH}" JUCE)
+else()
+    include(FetchContent)
+    FetchContent_Declare(
+        JUCE
+        GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
+        GIT_TAG        9.0.0
+        GIT_SHALLOW    TRUE
+    )
+    message(STATUS "Fetching pinned JUCE tag 9.0.0 (f8f8864172464b9adf9eba6101e1f784838d1597)")
+    FetchContent_MakeAvailable(JUCE)
 endif()
-
-add_subdirectory("${JUCE_PATH}" JUCE)
 
 juce_add_plugin(MySynth
     COMPANY_NAME "MyAudio"
