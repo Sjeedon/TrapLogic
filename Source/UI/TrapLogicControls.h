@@ -119,6 +119,14 @@ public:
     void setSecondaryText (juce::String newText);
     void setWaveformIndex (int newIndex);
 
+    // Real parameter values for the live filter and envelope traces.
+    // Call from the message thread. Repaints only when a value changes.
+    void setFilterResponse (float cutoffHz, float resonance, double sampleRate);
+    void setEnvelopeShape (float attackSeconds,
+                           float decaySeconds,
+                           float sustainLevel,
+                           float releaseSeconds);
+
 private:
     void paintWaveform (juce::Graphics& g, juce::Rectangle<float> area) const;
     void paintFilter (juce::Graphics& g, juce::Rectangle<float> area) const;
@@ -134,6 +142,15 @@ private:
     juce::String caption;
     juce::String secondary;
     int waveformIndex = 0;
+
+    // Defaults match the parameter defaults so the first paint is already in range.
+    float filterCutoffHz = 8000.0f;
+    float filterResonance = 0.2f;
+    double filterSampleRate = 44100.0;
+    float envAttackSeconds = 0.005f;
+    float envDecaySeconds = 0.250f;
+    float envSustainLevel = 0.700f;
+    float envReleaseSeconds = 0.350f;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (OledDisplay)
 };
