@@ -22,7 +22,7 @@ MySynthAudioProcessorEditor::MySynthAudioProcessorEditor (MySynthAudioProcessor&
     filterDisplay.setCaption ("FILTER");
     filterDisplay.setSecondaryText ("LP");
     envDisplay.setCaption ("ENV");
-    envDisplay.setSecondaryText ("PREVIEW");
+    envDisplay.setSecondaryText ("LIVE");
     modDisplay.setCaption ("LFO");
     modDisplay.setSecondaryText ("PREVIEW");
     fxDisplay.setCaption ("FX");
@@ -67,8 +67,8 @@ MySynthAudioProcessorEditor::MySynthAudioProcessorEditor (MySynthAudioProcessor&
     addAndMakeVisible (outputMeter);
 
     // Preview-only modules: visible but not interactive (QA: no fake functionality).
-    // Cutoff and resonance are live. The LP/BP/HP selector stays locked because
-    // only the low-pass is implemented.
+    // Cutoff, resonance, and the amplitude envelope are live. The LP/BP/HP selector
+    // stays locked because only the low-pass is implemented.
     auto lockPreview = [] (juce::Component& c)
     {
         c.setInterceptsMouseClicks (false, false);
@@ -76,10 +76,6 @@ MySynthAudioProcessorEditor::MySynthAudioProcessorEditor (MySynthAudioProcessor&
     };
 
     lockPreview (filterType);
-    lockPreview (attack);
-    lockPreview (decay);
-    lockPreview (sustain);
-    lockPreview (release);
     lockPreview (lfoRate);
     lockPreview (lfoAmount);
     lockPreview (reverb);
@@ -88,6 +84,7 @@ MySynthAudioProcessorEditor::MySynthAudioProcessorEditor (MySynthAudioProcessor&
 
     setupOscillatorAttachments();
     setupFilterAttachments();
+    setupEnvelopeAttachments();
     startTimerHz (30);
 }
 
@@ -99,6 +96,10 @@ MySynthAudioProcessorEditor::~MySynthAudioProcessorEditor()
     levelAttachment.reset();
     cutoffAttachment.reset();
     resonanceAttachment.reset();
+    attackAttachment.reset();
+    decayAttachment.reset();
+    sustainAttachment.reset();
+    releaseAttachment.reset();
 }
 
 void MySynthAudioProcessorEditor::updateOscDisplay (int waveformIndex)
@@ -264,10 +265,75 @@ void MySynthAudioProcessorEditor::setupFilterAttachments()
     resonanceAttachment->sendInitialUpdate();
 }
 
+void MySynthAudioProcessorEditor::attachKnob (juce::RangedAudioParameter& parameter,
+                                              NeoKnob& knob,
+                                              std::unique_ptr<juce::ParameterAttachment>& attachment)
+{
+    attachment = std::make_unique<juce::ParameterAttachment> (
+        parameter,
+        [&knob] (float newValue)
+        {
+            knob.setValue ((double) newValue, false);
+        },
+        nullptr);
+
+    knob.onDragStart = [&attachment]
+    {
+        if (attachment != nullptr)
+            attachment->beginGesture();
+    };
+
+    knob.onValueChange = [&attachment] (double newValue)
+    {
+        if (attachment != nullptr)
+            attachment->setValueAsPartOfGesture ((float) newValue);
+    };
+
+    knob.onDragEnd = [&attachment]
+    {
+        if (attachment != nullptr)
+            attachment->endGesture();
+    };
+
+    attachment->sendInitialUpdate();
+}
+
+void MySynthAudioProcessorEditor::setupEnvelopeAttachments()
+{
+    auto& apvts = audioProcessor.getAPVTS();
+
+    auto* attackParam = dynamic_cast<juce::RangedAudioParameter*> (
+        apvts.getParameter (MySynthAudioProcessor::paramEnvAttack));
+    auto* decayParam = dynamic_cast<juce::RangedAudioParameter*> (
+        apvts.getParameter (MySynthAudioProcessor::paramEnvDecay));
+    auto* sustainParam = dynamic_cast<juce::RangedAudioParameter*> (
+        apvts.getParameter (MySynthAudioProcessor::paramEnvSustain));
+    auto* releaseParam = dynamic_cast<juce::RangedAudioParameter*> (
+        apvts.getParameter (MySynthAudioProcessor::paramEnvRelease));
+
+    jassert (attackParam != nullptr && decayParam != nullptr
+             && sustainParam != nullptr && releaseParam != nullptr);
+
+    if (attackParam == nullptr || decayParam == nullptr
+        || sustainParam == nullptr || releaseParam == nullptr)
+        return;
+
+    attachKnob (*attackParam, attack, attackAttachment);
+    attachKnob (*decayParam, decay, decayAttachment);
+    attachKnob (*sustainParam, sustain, sustainAttachment);
+    attachKnob (*releaseParam, release, releaseAttachment);
+}
+
 void MySynthAudioProcessorEditor::timerCallback()
 {
     const float peak = audioProcessor.getOutputPeak();
-    displayedMeterLevel += (peak - displayedMeterLevel) * 0.35f;
+
+    // Panic stores an exact 0. Snap the ballistics instead of coasting on the 0.92 decay.
+    if (peak <= 1.0e-6f)
+        displayedMeterLevel = 0.0f;
+    else
+        displayedMeterLevel += (peak - displayedMeterLevel) * 0.35f;
+
     outputMeter.setLevel (juce::jlimit (0.0f, 1.0f, displayedMeterLevel / 0.2f));
 }
 
@@ -289,7 +355,7 @@ void MySynthAudioProcessorEditor::paint (juce::Graphics& g)
         NeoHelpers::paintOledWell (g, well, 8.0f);
         g.setColour (TrapLogicColours::oledDim());
         g.setFont (NeoHelpers::oledFont (10.0f));
-        g.drawText ("TrapLogic  ·  oscillator + low-pass live  ·  dimmed modules are preview-only",
+        g.drawText ("TrapLogic  ·  oscillator, low-pass and envelope live  ·  dimmed modules are preview-only",
                     well.reduced (14.0f, 0.0f).toNearestInt(),
                     juce::Justification::centredLeft,
                     false);
