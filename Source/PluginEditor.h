@@ -20,6 +20,10 @@ private:
     void updateOscDisplay (int waveformIndex);
     void setupOscillatorAttachments();
     void setupFilterAttachments();
+    void setupEnvelopeAttachments();
+    void attachKnob (juce::RangedAudioParameter& parameter,
+                     NeoKnob& knob,
+                     std::unique_ptr<juce::ParameterAttachment>& attachment);
 
     MySynthAudioProcessor& audioProcessor;
 
@@ -46,10 +50,23 @@ private:
                         NeoKnob::SizeHint::Primary, NeoKnob::Mapping::Logarithmic };
     NeoKnob resonance { "Res",    TrapLogicColours::accent(), 0.0, 1.0, 0.2 };
 
-    NeoKnob attack  { "A", TrapLogicColours::accent(), 0.0, 2.0, 0.01, "s" };
-    NeoKnob decay   { "D", TrapLogicColours::accent(), 0.0, 2.0, 0.25, "s" };
-    NeoKnob sustain { "S", TrapLogicColours::accent(), 0.0, 1.0, 0.7 };
-    NeoKnob release { "R", TrapLogicColours::accent(), 0.0, 3.0, 0.35, "s" };
+    NeoKnob attack  { "A", TrapLogicColours::accent(),
+                      (double) MySynthAudioProcessor::envTimeMinSeconds,
+                      (double) MySynthAudioProcessor::envTimeMaxSeconds,
+                      (double) MySynthAudioProcessor::envAttackDefaultSeconds, "s",
+                      NeoKnob::SizeHint::Secondary, NeoKnob::Mapping::Logarithmic };
+    NeoKnob decay   { "D", TrapLogicColours::accent(),
+                      (double) MySynthAudioProcessor::envTimeMinSeconds,
+                      (double) MySynthAudioProcessor::envTimeMaxSeconds,
+                      (double) MySynthAudioProcessor::envDecayDefaultSeconds, "s",
+                      NeoKnob::SizeHint::Secondary, NeoKnob::Mapping::Logarithmic };
+    NeoKnob sustain { "S", TrapLogicColours::accent(), 0.0, 1.0,
+                      (double) MySynthAudioProcessor::envSustainDefault };
+    NeoKnob release { "R", TrapLogicColours::accent(),
+                      (double) MySynthAudioProcessor::envTimeMinSeconds,
+                      (double) MySynthAudioProcessor::envTimeMaxSeconds,
+                      (double) MySynthAudioProcessor::envReleaseDefaultSeconds, "s",
+                      NeoKnob::SizeHint::Secondary, NeoKnob::Mapping::Logarithmic };
 
     NeoKnob lfoRate   { "Rate",   TrapLogicColours::accent(), 0.1, 20.0, 2.5, " Hz" };
     NeoKnob lfoAmount { "Amount", TrapLogicColours::accent(), 0.0, 1.0, 0.35 };
@@ -66,6 +83,10 @@ private:
     std::unique_ptr<juce::ParameterAttachment> levelAttachment;
     std::unique_ptr<juce::ParameterAttachment> cutoffAttachment;
     std::unique_ptr<juce::ParameterAttachment> resonanceAttachment;
+    std::unique_ptr<juce::ParameterAttachment> attackAttachment;
+    std::unique_ptr<juce::ParameterAttachment> decayAttachment;
+    std::unique_ptr<juce::ParameterAttachment> sustainAttachment;
+    std::unique_ptr<juce::ParameterAttachment> releaseAttachment;
 
     float displayedMeterLevel = 0.0f;
 

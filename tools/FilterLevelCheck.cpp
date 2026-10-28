@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <string>
+#include <vector>
 
 namespace
 {
@@ -549,6 +550,563 @@ namespace
 
         return failed;
     }
+
+    struct StateWriter : MySynthAudioProcessor
+    {
+        void write (const juce::XmlElement& xml, juce::MemoryBlock& dest)
+        {
+            copyXmlToBinary (xml, dest);
+        }
+    };
+
+    float rawParam (MySynthAudioProcessor& processor, const char* paramId)
+    {
+        auto* value = processor.getAPVTS().getRawParameterValue (paramId);
+        return value != nullptr ? value->load() : -1.0f;
+    }
+
+    bool nearValue (float actual, float expected)
+    {
+        const float tolerance = std::max (1.0e-4f, std::abs (expected) * 1.0e-3f);
+        return std::abs (actual - expected) <= tolerance;
+    }
+
+    void prepareEnvelopeVoice (MySynthAudioProcessor& processor,
+                               int waveform,
+                               float attack,
+                               float decay,
+                               float sustain,
+                               float release,
+                               float cutoffHz,
+                               float resonance)
+    {
+        processor.setRateAndBufferSizeDetails (sampleRate, blockSize);
+        setRealValue (processor, MySynthAudioProcessor::paramOscWaveform, (float) waveform);
+        setRealValue (processor, MySynthAudioProcessor::paramOscTune, 0.0f);
+        setRealValue (processor, MySynthAudioProcessor::paramOscLevel, 1.0f);
+        setRealValue (processor, MySynthAudioProcessor::paramFilterCutoff, cutoffHz);
+        setRealValue (processor, MySynthAudioProcessor::paramFilterResonance, resonance);
+        setRealValue (processor, MySynthAudioProcessor::paramEnvAttack, attack);
+        setRealValue (processor, MySynthAudioProcessor::paramEnvDecay, decay);
+        setRealValue (processor, MySynthAudioProcessor::paramEnvSustain, sustain);
+        setRealValue (processor, MySynthAudioProcessor::paramEnvRelease, release);
+        processor.prepareToPlay (sampleRate, blockSize);
+    }
+
+    std::vector<float> recordSamples (MySynthAudioProcessor& processor,
+                                      const juce::MidiBuffer& midi,
+                                      int totalSamples)
+    {
+        std::vector<float> recorded;
+        recorded.reserve ((size_t) std::max (0, totalSamples));
+        juce::AudioBuffer<float> buffer (2, blockSize);
+        int rendered = 0;
+
+        while (rendered < totalSamples)
+        {
+            juce::MidiBuffer blockMidi;
+
+            for (const auto metadata : midi)
+            {
+                const int position = metadata.samplePosition;
+
+                if (position >= rendered && position < rendered + blockSize)
+                    blockMidi.addEvent (metadata.getMessage(), position - rendered);
+            }
+
+            processor.processBlock (buffer, blockMidi);
+
+            const int count = std::min (blockSize, totalSamples - rendered);
+
+            for (int i = 0; i < count; ++i)
+                recorded.push_back (buffer.getSample (0, i));
+
+            rendered += blockSize;
+        }
+
+        return recorded;
+    }
+
+    float windowPeak (const std::vector<float>& samples, int start, int width)
+    {
+        float peak = 0.0f;
+        const int end = std::min ((int) samples.size(), start + width);
+
+        for (int i = std::max (0, start); i < end; ++i)
+            peak = std::max (peak, std::abs (samples[(size_t) i]));
+
+        return peak;
+    }
+
+    // First window whose peak crosses `threshold`. Returns the window start, or -1.
+    int firstWindowAtLeast (const std::vector<float>& samples, float threshold, int width)
+    {
+        if (width <= 0 || (int) samples.size() <= width)
+            return -1;
+
+        for (int i = 0; i + width <= (int) samples.size(); ++i)
+            if (windowPeak (samples, i, width) >= threshold)
+                return i;
+
+        return -1;
+    }
+
+    int firstWindowAtMost (const std::vector<float>& samples, int start, float threshold, int width)
+    {
+        if (width <= 0)
+            return -1;
+
+        for (int i = std::max (0, start); i + width <= (int) samples.size(); ++i)
+            if (windowPeak (samples, i, width) <= threshold)
+                return i;
+
+        return -1;
+    }
+
+    bool envelopeCheckFailed()
+    {
+        bool failed = false;
+        constexpr int cycle = 128;
+        auto expect = [&failed] (bool ok, const char* why)
+        {
+            if (! ok)
+            {
+                std::cout << "envelope FAIL " << why << '\n';
+                failed = true;
+            }
+        };
+
+        std::cout << "\nenvelope parameters\n";
+        std::cout << "param id start end default centre automatable\n";
+
+        {
+            MySynthAudioProcessor processor;
+            const char* ids[] = {
+                MySynthAudioProcessor::paramEnvAttack,
+                MySynthAudioProcessor::paramEnvDecay,
+                MySynthAudioProcessor::paramEnvSustain,
+                MySynthAudioProcessor::paramEnvRelease
+            };
+
+            for (const char* id : ids)
+            {
+                auto* parameter = dynamic_cast<juce::RangedAudioParameter*> (
+                    processor.getAPVTS().getParameter (id));
+
+                if (parameter == nullptr)
+                {
+                    expect (false, "missing parameter");
+                    continue;
+                }
+
+                const auto& range = parameter->getNormalisableRange();
+                const float centre = range.convertFrom0to1 (0.5f);
+                const float stored = rawParam (processor, id);
+
+                std::cout << "param " << id
+                          << ' ' << range.start
+                          << ' ' << range.end
+                          << ' ' << stored
+                          << ' ' << centre
+                          << ' ' << (parameter->isAutomatable() ? 1 : 0)
+                          << '\n';
+
+                expect (parameter->isAutomatable(), "not automatable");
+                expect (parameter->getParameterID() == id, "id mismatch");
+            }
+
+            const double tail = processor.getTailLengthSeconds();
+            std::cout << "tailSeconds " << tail << '\n';
+            expect (tail + 1.0e-6 >= (double) MySynthAudioProcessor::envTimeMaxSeconds, "tail shorter than max release");
+            expect (tail > 1.0, "tail still fixed at 1s");
+        }
+
+        std::cout << "\nenvelope timing (sine, level 1, cutoff 20 kHz, resonance 0)\n";
+        std::cout << "stage label paramSeconds measuredSeconds expectedSeconds\n";
+
+        auto measureAttack = [&] (float attackSeconds)
+        {
+            MySynthAudioProcessor processor;
+            prepareEnvelopeVoice (processor, 0, attackSeconds, 0.40f, 1.0f, 0.20f, 20000.0f, 0.0f);
+            juce::MidiBuffer midi;
+            midi.addEvent (juce::MidiMessage::noteOn (1, 69, 1.0f), 0);
+
+            const int total = (int) std::ceil (sampleRate * (attackSeconds + 0.25));
+            const auto samples = recordSamples (processor, midi, total);
+            const int settledAt = (int) std::llround (sampleRate * (attackSeconds + 0.12));
+            const float settled = windowPeak (samples, settledAt, cycle);
+            const float threshold = settled * 0.90f;
+            const int hit = firstWindowAtLeast (samples, threshold, cycle);
+            const double measured = hit < 0 ? -1.0 : (double) hit / sampleRate;
+            const double expected = 0.90 * (double) attackSeconds;
+
+            std::cout << "stage attack " << attackSeconds
+                      << ' ' << measured
+                      << ' ' << expected
+                      << '\n';
+
+            const double tolerance = std::max (0.012, expected * 0.15);
+            expect (hit >= 0 && std::abs (measured - expected) <= tolerance, "attack time");
+            expect (settled > 0.15f, "attack never reached full level");
+            return measured;
+        };
+
+        const double shortAttack = measureAttack (0.020f);
+        const double longAttack = measureAttack (0.100f);
+        expect (longAttack > shortAttack * 3.0, "longer attack was not slower");
+
+        auto measureRelease = [&] (float releaseSeconds)
+        {
+            MySynthAudioProcessor processor;
+            prepareEnvelopeVoice (processor, 0, 0.005f, 0.05f, 1.0f, releaseSeconds, 20000.0f, 0.0f);
+            constexpr int noteOffAt = 8820; // 0.2 s
+            juce::MidiBuffer midi;
+            midi.addEvent (juce::MidiMessage::noteOn (1, 69, 1.0f), 0);
+            midi.addEvent (juce::MidiMessage::noteOff (1, 69), noteOffAt);
+
+            const int total = noteOffAt + (int) std::ceil (sampleRate * (releaseSeconds + 0.08));
+            const auto samples = recordSamples (processor, midi, total);
+            const float before = windowPeak (samples, noteOffAt - cycle, cycle);
+            const int hit = firstWindowAtMost (samples, noteOffAt, before * 0.10f, cycle);
+            const double measured = hit < 0 ? -1.0 : (double) (hit - noteOffAt) / sampleRate;
+            const double expected = 0.90 * (double) releaseSeconds;
+
+            std::cout << "stage release " << releaseSeconds
+                      << ' ' << measured
+                      << ' ' << expected
+                      << '\n';
+
+            const double tolerance = std::max (0.012, expected * 0.15);
+            expect (hit >= 0 && std::abs (measured - expected) <= tolerance, "release time");
+            const float early = windowPeak (samples, noteOffAt + (int) (sampleRate * releaseSeconds * 0.15), cycle);
+            expect (early > before * 0.50f, "release dropped too early");
+            return measured;
+        };
+
+        const double shortRelease = measureRelease (0.080f);
+        const double longRelease = measureRelease (0.300f);
+        expect (longRelease > shortRelease * 2.5, "longer release was not slower");
+
+        {
+            MySynthAudioProcessor processor;
+            constexpr float sustain = 0.45f;
+            constexpr float decay = 0.100f;
+            prepareEnvelopeVoice (processor, 0, 0.005f, decay, sustain, 0.20f, 20000.0f, 0.0f);
+            juce::MidiBuffer midi;
+            midi.addEvent (juce::MidiMessage::noteOn (1, 69, 1.0f), 0);
+            const auto samples = recordSamples (processor, midi, (int) std::ceil (sampleRate * 0.30));
+            const float attackPeak = windowPeak (samples, 0, (int) (sampleRate * 0.040));
+            const int settledAt = (int) std::llround (sampleRate * (0.005 + decay + 0.040));
+            const float settled = windowPeak (samples, settledAt, cycle);
+            const float ratio = attackPeak > 1.0e-6f ? settled / attackPeak : 0.0f;
+
+            std::cout << "stage decay " << decay
+                      << " sustain " << sustain
+                      << " attackPeak " << attackPeak
+                      << " settled " << settled
+                      << " ratio " << ratio
+                      << '\n';
+
+            expect (attackPeak > 0.12f, "decay test never opened");
+            expect (ratio > 0.34f && ratio < 0.56f, "decay did not settle on sustain");
+            expect (settled < attackPeak * 0.75f, "decay did not fall");
+        }
+
+        std::cout << "\nretrigger and legato boundary step (level 1, cutoff 20 kHz, resonance 0)\n";
+        std::cout << "step kind waveform worstStep\n";
+
+        const char* waveformNames[] = { "sine", "saw", "square", "triangle" };
+
+        for (int waveform = 0; waveform < 4; ++waveform)
+        {
+            float worstRetrigger = 0.0f;
+            float worstLegato = 0.0f;
+            float worstReleaseRetrigger = 0.0f;
+
+            for (int offset = 1; offset < 180; offset += 5)
+            {
+                const int event = 9000 + offset;
+
+                {
+                    MySynthAudioProcessor processor;
+                    prepareEnvelopeVoice (processor, waveform, 0.005f, 0.20f, 0.70f, 0.20f, 20000.0f, 0.0f);
+                    juce::MidiBuffer midi;
+                    midi.addEvent (juce::MidiMessage::noteOn (1, 69, 1.0f), 0);
+                    midi.addEvent (juce::MidiMessage::noteOn (1, 69, 1.0f), event);
+                    const auto samples = recordSamples (processor, midi, event + cycle);
+                    const float step = std::abs (samples[(size_t) event] - samples[(size_t) (event - 1)]);
+                    worstRetrigger = std::max (worstRetrigger, step);
+                    expect (windowPeak (samples, event, (int) (sampleRate * 0.020)) > 0.05f, "retrigger went silent");
+                }
+
+                {
+                    MySynthAudioProcessor processor;
+                    prepareEnvelopeVoice (processor, waveform, 0.005f, 0.20f, 0.70f, 0.20f, 20000.0f, 0.0f);
+                    juce::MidiBuffer midi;
+                    midi.addEvent (juce::MidiMessage::noteOn (1, 60, 1.0f), 0);
+                    midi.addEvent (juce::MidiMessage::noteOn (1, 67, 1.0f), event);
+                    const auto samples = recordSamples (processor, midi, event + cycle);
+                    const float step = std::abs (samples[(size_t) event] - samples[(size_t) (event - 1)]);
+                    worstLegato = std::max (worstLegato, step);
+                    expect (windowPeak (samples, event, (int) (sampleRate * 0.020)) > 0.05f, "legato went silent");
+                }
+
+                {
+                    MySynthAudioProcessor processor;
+                    prepareEnvelopeVoice (processor, waveform, 0.005f, 0.05f, 1.0f, 0.20f, 20000.0f, 0.0f);
+                    juce::MidiBuffer midi;
+                    midi.addEvent (juce::MidiMessage::noteOn (1, 69, 1.0f), 0);
+                    midi.addEvent (juce::MidiMessage::noteOff (1, 69), event - 1500);
+                    midi.addEvent (juce::MidiMessage::noteOn (1, 69, 1.0f), event);
+                    const auto samples = recordSamples (processor, midi, event + cycle);
+                    const float step = std::abs (samples[(size_t) event] - samples[(size_t) (event - 1)]);
+                    worstReleaseRetrigger = std::max (worstReleaseRetrigger, step);
+                }
+            }
+
+            std::cout << "step retrigger " << waveformNames[waveform] << ' ' << worstRetrigger << '\n';
+            std::cout << "step legato " << waveformNames[waveform] << ' ' << worstLegato << '\n';
+            std::cout << "step releaseRetrigger " << waveformNames[waveform] << ' ' << worstReleaseRetrigger << '\n';
+
+            if (waveform == 0 || waveform == 3)
+            {
+                expect (worstRetrigger < 0.05f, "retrigger step");
+                expect (worstLegato < 0.05f, "legato step");
+                expect (worstReleaseRetrigger < 0.05f, "release retrigger step");
+            }
+        }
+
+        {
+            MySynthAudioProcessor processor;
+            prepareEnvelopeVoice (processor, 0, 0.005f, 0.20f, 0.80f, 0.180f, 20000.0f, 0.0f);
+            juce::MidiBuffer midi;
+            constexpr int secondOn = 5000;
+            constexpr int topOff = 10000;
+            constexpr int lastOff = 15000;
+            midi.addEvent (juce::MidiMessage::noteOn (1, 60, 1.0f), 0);
+            midi.addEvent (juce::MidiMessage::noteOn (1, 67, 1.0f), secondOn);
+            midi.addEvent (juce::MidiMessage::noteOff (1, 67), topOff);
+            midi.addEvent (juce::MidiMessage::noteOff (1, 60), lastOff);
+            const auto samples = recordSamples (processor, midi, lastOff + (int) std::ceil (sampleRate * 0.28));
+            const float whileOverlapHeld = windowPeak (samples, topOff, (int) (sampleRate * 0.040));
+            const float releasePeak = windowPeak (samples, lastOff, (int) (sampleRate * 0.020));
+            const int releaseDone = lastOff + (int) std::llround (sampleRate * 0.180);
+            const float afterRelease = windowPeak (samples, releaseDone, cycle);
+
+            std::cout << "overlap heldAfterTopOff " << whileOverlapHeld
+                      << " releasePeak " << releasePeak
+                      << " afterRelease " << afterRelease
+                      << '\n';
+
+            expect (whileOverlapHeld > 0.08f, "overlapping note-off released the voice");
+            expect (releasePeak > 0.05f, "last note-off did not enter release");
+            expect (afterRelease < releasePeak * 0.25f, "last note-off did not fall");
+        }
+
+        std::cout << "\nall notes off vs all sound off\n";
+        std::cout << "panic kind tailPeak laterPeak meter noteActive\n";
+
+        {
+            MySynthAudioProcessor processor;
+            prepareEnvelopeVoice (processor, 0, 0.005f, 0.05f, 1.0f, 0.200f, 20000.0f, 0.0f);
+            constexpr int event = 7000;
+            juce::MidiBuffer midi;
+            midi.addEvent (juce::MidiMessage::noteOn (1, 69, 1.0f), 0);
+            midi.addEvent (juce::MidiMessage::allNotesOff (1), event);
+            const int earlyCount = event + (int) std::llround (sampleRate * 0.050);
+            auto samples = recordSamples (processor, midi, earlyCount);
+            const float meter = processor.getOutputPeak();
+            juce::MidiBuffer noMoreMidi;
+            const auto rest = recordSamples (processor, noMoreMidi, (int) std::ceil (sampleRate * 0.270));
+            samples.insert (samples.end(), rest.begin(), rest.end());
+            const float tail = windowPeak (samples, event, (int) (sampleRate * 0.040));
+            const float later = windowPeak (samples, event + (int) std::llround (sampleRate * 0.220), cycle);
+
+            std::cout << "panic notesOff " << tail
+                      << ' ' << later
+                      << ' ' << meter
+                      << ' ' << (processor.isNoteActive() ? 1 : 0)
+                      << '\n';
+
+            expect (tail > 0.10f, "all notes off had no release tail");
+            expect (later < tail * 0.20f, "all notes off tail did not finish");
+            expect (! processor.isNoteActive(), "all notes off left the note active");
+            expect (meter > 1.0e-4f, "all notes off cleared the meter");
+        }
+
+        {
+            MySynthAudioProcessor processor;
+            prepareEnvelopeVoice (processor, 0, 0.005f, 0.05f, 1.0f, 0.200f, 8000.0f, 1.0f);
+            constexpr int event = 7000;
+            juce::MidiBuffer midi;
+            midi.addEvent (juce::MidiMessage::noteOn (1, 69, 1.0f), 0);
+            midi.addEvent (juce::MidiMessage::allSoundOff (1), event);
+            const auto samples = recordSamples (processor, midi, event + (int) std::ceil (sampleRate * 0.30));
+            const float tail = windowPeak (samples, event, (int) samples.size() - event);
+            const float meter = processor.getOutputPeak();
+
+            std::cout << "panic soundOff " << tail
+                      << ' ' << tail
+                      << ' ' << meter
+                      << ' ' << (processor.isNoteActive() ? 1 : 0)
+                      << '\n';
+
+            expect (tail < 1.0e-5f, "all sound off did not cut");
+            expect (meter < 1.0e-6f, "meter was not cleared on panic");
+            expect (! processor.isNoteActive(), "all sound off left the note active");
+        }
+
+        std::cout << "\nunbypass with held note\n";
+        std::cout << "unbypassEnv attack firstSample earlyStep laterPeak noteActive\n";
+
+        for (float attack : { 0.001f, MySynthAudioProcessor::envAttackDefaultSeconds })
+        {
+            MySynthAudioProcessor processor;
+            prepareEnvelopeVoice (processor, 0, attack, 0.20f, 1.0f, 0.20f, 20000.0f, 0.0f);
+            juce::AudioBuffer<float> buffer (2, blockSize);
+            juce::MidiBuffer midi;
+            float ignored = 0.0f;
+            midi.addEvent (juce::MidiMessage::noteOn (1, 69, 1.0f), 16);
+            render (processor, buffer, midi, 8, ignored);
+
+            const float during = runBypassed (processor, midi, 3);
+            const bool activeDuring = processor.isNoteActive();
+            processor.processBlock (buffer, midi);
+            midi.clear();
+
+            const float first = std::abs (buffer.getSample (0, 0));
+            float early = first;
+            float previous = 0.0f;
+
+            for (int i = 0; i < 8; ++i)
+            {
+                const float sample = buffer.getSample (0, i);
+                early = std::max (early, std::abs (sample - previous));
+                previous = sample;
+            }
+
+            float later = 0.0f;
+            render (processor, buffer, midi, 12, later);
+
+            std::cout << "unbypassEnv " << attack
+                      << ' ' << first
+                      << ' ' << early
+                      << ' ' << later
+                      << ' ' << (activeDuring ? 1 : 0)
+                      << '\n';
+
+            expect (during < 1.0e-5f, "bypass was not silent");
+            expect (activeDuring, "held note was dropped during bypass");
+            expect (first < 0.02f, "unbypass did not start from 0");
+            expect (early < 0.05f, "unbypass onset clicked");
+            expect (later > 0.15f, "unbypass held note stayed quiet");
+        }
+
+        std::cout << "\nlegacy preset defaults\n";
+        std::cout << "preset version attack decay sustain release cutoff level\n";
+
+        auto stripEnvelope = [] (juce::XmlElement& xml)
+        {
+            for (int i = xml.getNumChildElements(); --i >= 0;)
+            {
+                auto* child = xml.getChildElement (i);
+
+                if (child != nullptr && child->getStringAttribute ("id").startsWith ("env"))
+                    xml.removeChildElement (child, true);
+            }
+        };
+
+        MySynthAudioProcessor source;
+        setRealValue (source, MySynthAudioProcessor::paramEnvAttack, 1.50f);
+        setRealValue (source, MySynthAudioProcessor::paramEnvDecay, 2.00f);
+        setRealValue (source, MySynthAudioProcessor::paramEnvSustain, 0.15f);
+        setRealValue (source, MySynthAudioProcessor::paramEnvRelease, 3.00f);
+        setRealValue (source, MySynthAudioProcessor::paramFilterCutoff, 1500.0f);
+        setRealValue (source, MySynthAudioProcessor::paramOscLevel, 0.40f);
+
+        {
+            juce::MemoryBlock saved;
+            source.getStateInformation (saved);
+            MySynthAudioProcessor restored;
+            setRealValue (restored, MySynthAudioProcessor::paramEnvAttack, 0.20f);
+            restored.setStateInformation (saved.getData(), (int) saved.getSize());
+
+            const float attack = rawParam (restored, MySynthAudioProcessor::paramEnvAttack);
+            const float cutoff = rawParam (restored, MySynthAudioProcessor::paramFilterCutoff);
+            const float level = rawParam (restored, MySynthAudioProcessor::paramOscLevel);
+            std::cout << "preset 3 " << attack
+                      << ' ' << rawParam (restored, MySynthAudioProcessor::paramEnvDecay)
+                      << ' ' << rawParam (restored, MySynthAudioProcessor::paramEnvSustain)
+                      << ' ' << rawParam (restored, MySynthAudioProcessor::paramEnvRelease)
+                      << ' ' << cutoff
+                      << ' ' << level
+                      << '\n';
+
+            expect (nearValue (attack, 1.50f), "v3 attack was not restored");
+            expect (nearValue (cutoff, 1500.0f), "v3 cutoff was not restored");
+            expect (nearValue (level, 0.40f), "v3 level was not restored");
+        }
+
+        auto loadLegacy = [&] (int version)
+        {
+            auto xml = source.getAPVTS().copyState().createXml();
+            expect (xml != nullptr, "state xml missing");
+
+            if (xml == nullptr)
+                return;
+
+            stripEnvelope (*xml);
+            xml->setAttribute ("stateVersion", version);
+
+            juce::MemoryBlock legacy;
+            StateWriter {}.write (*xml, legacy);
+
+            MySynthAudioProcessor oldPreset;
+            setRealValue (oldPreset, MySynthAudioProcessor::paramEnvAttack, 2.50f);
+            setRealValue (oldPreset, MySynthAudioProcessor::paramEnvDecay, 3.00f);
+            setRealValue (oldPreset, MySynthAudioProcessor::paramEnvSustain, 0.20f);
+            setRealValue (oldPreset, MySynthAudioProcessor::paramEnvRelease, 4.00f);
+            setRealValue (oldPreset, MySynthAudioProcessor::paramFilterCutoff, 1000.0f);
+            oldPreset.setStateInformation (legacy.getData(), (int) legacy.getSize());
+
+            const float attack = rawParam (oldPreset, MySynthAudioProcessor::paramEnvAttack);
+            const float decay = rawParam (oldPreset, MySynthAudioProcessor::paramEnvDecay);
+            const float sustain = rawParam (oldPreset, MySynthAudioProcessor::paramEnvSustain);
+            const float release = rawParam (oldPreset, MySynthAudioProcessor::paramEnvRelease);
+            const float cutoff = rawParam (oldPreset, MySynthAudioProcessor::paramFilterCutoff);
+            const int storedVersion = (int) oldPreset.getAPVTS().state.getProperty ("stateVersion");
+
+            std::cout << "preset " << version
+                      << ' ' << attack
+                      << ' ' << decay
+                      << ' ' << sustain
+                      << ' ' << release
+                      << ' ' << cutoff
+                      << ' ' << rawParam (oldPreset, MySynthAudioProcessor::paramOscLevel)
+                      << '\n';
+
+            expect (nearValue (attack, MySynthAudioProcessor::envAttackDefaultSeconds), "legacy attack default");
+            expect (nearValue (decay, MySynthAudioProcessor::envDecayDefaultSeconds), "legacy decay default");
+            expect (nearValue (sustain, MySynthAudioProcessor::envSustainDefault), "legacy sustain default");
+            expect (nearValue (release, MySynthAudioProcessor::envReleaseDefaultSeconds), "legacy release default");
+            expect (nearValue (cutoff, 1500.0f), "legacy preset changed cutoff");
+            expect (storedVersion == MySynthAudioProcessor::stateVersion, "stateVersion was not migrated");
+
+            juce::MemoryBlock resaved;
+            oldPreset.getStateInformation (resaved);
+            MySynthAudioProcessor again;
+            setRealValue (again, MySynthAudioProcessor::paramEnvAttack, 2.0f);
+            again.setStateInformation (resaved.getData(), (int) resaved.getSize());
+            expect (nearValue (rawParam (again, MySynthAudioProcessor::paramEnvAttack),
+                               MySynthAudioProcessor::envAttackDefaultSeconds),
+                    "resave lost the legacy default");
+        };
+
+        loadLegacy (1);
+        loadLegacy (2);
+
+        return failed;
+    }
 }
 
 int main()
@@ -557,7 +1115,8 @@ int main()
     const int notes[] = { 36, 48, 60, 69, 81 };
     const bool oscillatorsFailed = oscillatorCheckFailed();
     const bool bypassFailed = bypassCheckFailed();
-    bool failed = oscillatorsFailed || bypassFailed;
+    const bool envelopeFailed = envelopeCheckFailed();
+    bool failed = oscillatorsFailed || bypassFailed || envelopeFailed;
 
     std::cout << "waveform note cutoffHz resonance level sustainPeak tailSoundOff tailNotesOff beforeLegato afterLegato\n";
 
@@ -580,9 +1139,11 @@ int main()
                       << ' ' << stats.afterLegato
                       << '\n';
 
+            // All Sound Off is still an instant cut. All Notes Off now releases,
+            // so the old silence check on that tail would reject a working envelope.
             if (stats.sustainPeak > 1.0f
                 || stats.tailAfterSoundOff > 1.0e-5f
-                || notesOffTail > 1.0e-5f
+                || notesOffTail < 0.02f
                 || (stats.beforeLegato > 0.2f && stats.afterLegato < stats.beforeLegato * 0.25f))
                 failed = true;
         }
