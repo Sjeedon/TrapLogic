@@ -14,7 +14,7 @@
         "value": "x64",
         "strategy": "set"
       },
-      "description": "Requires CMake 4.2 or newer for the Visual Studio 18 2026 generator. JUCE is the tag pinned in CMakeLists.txt. Pass -DJUCE_PATH= to use a local checkout instead.",
+      "description": "Requires CMake 4.2 or newer for the Visual Studio 18 2026 generator. JUCE is the commit pinned in CMakeLists.txt (tag 9.0.0). An existing build directory may still cache JUCE_PATH=C:/JUCE; reconfigure with --fresh or delete build/. Pass -DJUCE_PATH= to use a local checkout instead.",
       "binaryDir": "${sourceDir}/build"
     }
   ],

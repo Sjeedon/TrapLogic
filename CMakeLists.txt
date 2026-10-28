@@ -4,26 +4,35 @@
 # was already enabled by the parent project ("Add 'C' to your project's LANGUAGES.").
 project(MySynth VERSION 0.1.0 LANGUAGES C CXX)
 
-# Pinned JUCE release: tag 9.0.0
-# Commit: f8f8864172464b9adf9eba6101e1f784838d1597
+# Pinned JUCE commit f8f8864172464b9adf9eba6101e1f784838d1597, which is tag 9.0.0.
+# The hash is the pin. A tag can move, and GIT_SHALLOW is not valid for a bare hash.
 #
 # NeoHelpers.h calls FontOptions::withStyleFlags. That method was added in
 # a66ace082f65c0aba0f44c1adb936e9bbf4f00c4 (2026-05-21) and is absent from every
 # 8.0.x tag through 8.0.15, so 8.0.10 does not compile this project. 9.0.0 is
 # the oldest tag that contains it.
 #
-# The default is that tag, fetched by FetchContent. GIT_SHALLOW is safe here
-# because 9.0.0 is a tag, not a bare commit hash. Pass -DJUCE_PATH=/path/to/JUCE
-# to use a local checkout instead. CMakePresets.json does not set JUCE_PATH, so
-# the Visual Studio 2026 preset uses this pin. That preset requires CMake 4.2
-# or newer (the Visual Studio 18 2026 generator).
-set(JUCE_PATH "" CACHE PATH "Local JUCE checkout. Empty fetches the pinned 9.0.0 tag.")
+# Leave JUCE_PATH empty to fetch that commit. Pass -DJUCE_PATH=/path/to/JUCE to
+# use a local checkout instead. A value already stored in CMakeCache.txt, including
+# the old preset default C:/JUCE, is reused on the next configure and overrides
+# the pin. CMake does not drop a cached -D value when this default changes, so
+# the override prints a warning. Delete the build directory, or reconfigure with
+# cmake --preset <name> --fresh, to return to the pin.
+# CMakePresets.json does not set JUCE_PATH. Its Visual Studio 2026 preset
+# requires CMake 4.2 or newer (the Visual Studio 18 2026 generator).
+set(JUCE_PATH "" CACHE PATH "Local JUCE checkout. Empty fetches the pinned 9.0.0 commit.")
 
 if (JUCE_PATH)
+    message(WARNING
+        "JUCE_PATH='${JUCE_PATH}' overrides the pinned JUCE 9.0.0 "
+        "(f8f8864172464b9adf9eba6101e1f784838d1597). "
+        "Delete the build directory or reconfigure with "
+        "'cmake --preset <name> --fresh' to use the pin.")
+
     if (NOT EXISTS "${JUCE_PATH}/CMakeLists.txt")
         message(FATAL_ERROR
             "JUCE not found at '${JUCE_PATH}'. "
-            "Set -DJUCE_PATH= to a JUCE checkout, or leave it empty to fetch the pinned 9.0.0 tag.")
+            "Set -DJUCE_PATH= to a JUCE checkout, or leave it empty to fetch the pinned 9.0.0 commit.")
     endif()
 
     message(STATUS "Using local JUCE checkout: ${JUCE_PATH}")
@@ -33,10 +42,9 @@ else()
     FetchContent_Declare(
         JUCE
         GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
-        GIT_TAG        9.0.0
-        GIT_SHALLOW    TRUE
+        GIT_TAG        f8f8864172464b9adf9eba6101e1f784838d1597 # tag 9.0.0
     )
-    message(STATUS "Fetching pinned JUCE tag 9.0.0 (f8f8864172464b9adf9eba6101e1f784838d1597)")
+    message(STATUS "Fetching pinned JUCE 9.0.0 commit f8f8864172464b9adf9eba6101e1f784838d1597")
     FetchContent_MakeAvailable(JUCE)
 endif()
 
