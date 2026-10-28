@@ -53,8 +53,25 @@ target_compile_features(MySynth PRIVATE cxx_std_17)
 target_link_libraries(MySynth
     PRIVATE
         juce::juce_audio_utils
+        juce::juce_dsp
     PUBLIC
         juce::juce_recommended_config_flags
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags
 )
+
+# Offline numeric check for filter headroom and panic silence.
+# EXCLUDE_FROM_ALL keeps it out of the default build, including the Visual Studio
+# "Build Solution" target, so a check-only link failure cannot fail the VST3 build.
+# Build it explicitly with: cmake --build <build> --target FilterLevelCheck
+add_executable(FilterLevelCheck EXCLUDE_FROM_ALL tools/FilterLevelCheck.cpp)
+target_link_libraries(FilterLevelCheck
+    PRIVATE
+        MySynth
+        juce::juce_audio_utils
+        juce::juce_dsp
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_lto_flags
+        juce::juce_recommended_warning_flags)
+target_include_directories(FilterLevelCheck PRIVATE Source)
+target_compile_features(FilterLevelCheck PRIVATE cxx_std_17)

@@ -6,15 +6,38 @@
 namespace
 {
     constexpr double twoPi = juce::MathConstants<double>::twoPi;
+    constexpr float butterworthQ = 0.70710678f;
+    constexpr float maxResonanceQ = 10.0f;
+
+    // 0 holds the raw peak (it clips). 1 flattens it. In between, the peak
+    // still rises with the knob. 0.5 keeps a square fundamental on the cutoff
+    // under full scale at Level 1: uncompensated peak is about
+    // outputGain * Q * 4/pi ≈ 2.55, and sqrt(Qmin/Q) brings that to ≈ 0.68.
+    constexpr float resonanceCompensationExponent = 0.5f;
+
+    // Knob 0 is a flat Butterworth low-pass. Knob 1 is a strong, still-stable peak.
+    float resonanceToQ (float resonance) noexcept
+    {
+        const float t = juce::jlimit (0.0f, 1.0f, resonance);
+        return butterworthQ * std::pow (maxResonanceQ / butterworthQ, t);
+    }
+
+    float resonanceMakeup (float resonance) noexcept
+    {
+        const float qNorm = resonanceToQ (resonance) / butterworthQ;
+        return std::pow (qNorm, -resonanceCompensationExponent);
+    }
 }
 
 MySynthAudioProcessor::MySynthAudioProcessor()
     : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       apvts (*this, nullptr, "TrapLogicParams", createParameterLayout())
 {
-    oscWaveformParam = apvts.getRawParameterValue (paramOscWaveform);
-    oscTuneParam     = apvts.getRawParameterValue (paramOscTune);
-    oscLevelParam    = apvts.getRawParameterValue (paramOscLevel);
+    oscWaveformParam     = apvts.getRawParameterValue (paramOscWaveform);
+    oscTuneParam         = apvts.getRawParameterValue (paramOscTune);
+    oscLevelParam        = apvts.getRawParameterValue (paramOscLevel);
+    filterCutoffParam    = apvts.getRawParameterValue (paramFilterCutoff);
+    filterResonanceParam = apvts.getRawParameterValue (paramFilterResonance);
 
     apvts.state.setProperty ("stateVersion", stateVersion, nullptr);
 }
@@ -44,6 +67,38 @@ juce::AudioProcessorValueTreeState::ParameterLayout MySynthAudioProcessor::creat
         juce::NormalisableRange<float> (0.0f, 1.0f, 0.001f),
         0.75f));
 
+    // Equal Hz per octave from 20 Hz to 20 kHz. Normalised 0.5 sits at ~632 Hz.
+    auto cutoffRange = juce::NormalisableRange<float> (
+        20.0f, 20000.0f,
+        [] (float start, float end, float normalised)
+        {
+            return start * std::pow (end / start, normalised);
+        },
+        [] (float start, float end, float value)
+        {
+            if (value <= start || end <= start)
+                return 0.0f;
+
+            return std::log (value / start) / std::log (end / start);
+        },
+        [] (float start, float end, float value)
+        {
+            return juce::jlimit (start, end, value);
+        });
+
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { paramFilterCutoff, 1 },
+        "Filter Cutoff",
+        cutoffRange,
+        8000.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("Hz")));
+
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { paramFilterResonance, 1 },
+        "Filter Resonance",
+        juce::NormalisableRange<float> (0.0f, 1.0f),
+        0.2f));
+
     return { params.begin(), params.end() };
 }
 
@@ -69,7 +124,9 @@ bool MySynthAudioProcessor::isMidiEffect() const
 
 double MySynthAudioProcessor::getTailLengthSeconds() const
 {
-    return (double) clicklessSeconds;
+    // The amplitude ramp is only a few milliseconds, but a resonant low-pass
+    // can ring after the oscillator has gone quiet.
+    return (double) filterTailSeconds;
 }
 
 int MySynthAudioProcessor::getNumPrograms()
@@ -95,26 +152,44 @@ void MySynthAudioProcessor::changeProgramName (int /*index*/, const juce::String
 {
 }
 
-void MySynthAudioProcessor::prepareToPlay (double sampleRate, int /*samplesPerBlock*/)
+void MySynthAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     currentSampleRate = sampleRate > 0.0 ? sampleRate : 44100.0;
 
     ampEnvelope.reset (currentSampleRate, (double) clicklessSeconds);
     levelSmoothed.reset (currentSampleRate, (double) paramSmoothSeconds);
     tuneSmoothed.reset (currentSampleRate, (double) paramSmoothSeconds);
+    cutoffSmoothed.reset (currentSampleRate, (double) paramSmoothSeconds);
+    resonanceSmoothed.reset (currentSampleRate, (double) paramSmoothSeconds);
 
     const float level = oscLevelParam != nullptr ? oscLevelParam->load() : 0.75f;
     const float tune = oscTuneParam != nullptr ? oscTuneParam->load() : 0.0f;
+    const float cutoff = filterCutoffParam != nullptr ? filterCutoffParam->load() : 8000.0f;
+    const float resonance = filterResonanceParam != nullptr ? filterResonanceParam->load() : 0.2f;
 
     levelSmoothed.setCurrentAndTargetValue (level);
     tuneSmoothed.setCurrentAndTargetValue (tune);
+    cutoffSmoothed.setCurrentAndTargetValue (juce::jmax (20.0f, cutoff));
+    resonanceSmoothed.setCurrentAndTargetValue (resonance);
     ampEnvelope.setCurrentAndTargetValue (noteIsOn.load() ? 1.0f : 0.0f);
 
     updatePhaseIncrement (tuneSmoothed.getCurrentValue());
+
+    juce::dsp::ProcessSpec spec;
+    spec.sampleRate = currentSampleRate;
+    spec.maximumBlockSize = (juce::uint32) juce::jmax (1, samplesPerBlock);
+    spec.numChannels = 1;
+
+    lowpassFilter.prepare (spec);
+    lowpassFilter.setType (juce::dsp::StateVariableTPTFilterType::lowpass);
+    appliedCutoffHz = -1.0f;
+    appliedResonance = -1.0f;
+    updateLowpass (cutoffSmoothed.getCurrentValue(), resonanceSmoothed.getCurrentValue());
 }
 
 void MySynthAudioProcessor::releaseResources()
 {
+    lowpassFilter.reset();
 }
 
 void MySynthAudioProcessor::reset()
@@ -126,6 +201,7 @@ void MySynthAudioProcessor::reset()
     phase = 0.0;
     phaseIncrement = 0.0;
     ampEnvelope.setCurrentAndTargetValue (0.0f);
+    lowpassFilter.reset();
     outputPeak.store (0.0f, std::memory_order_relaxed);
 }
 
@@ -152,6 +228,29 @@ void MySynthAudioProcessor::updatePhaseIncrement (float tuneSemitones)
     const double baseHz = juce::MidiMessage::getMidiNoteInHertz (currentNote);
     currentFrequency = baseHz * std::exp2 ((double) tuneSemitones / 12.0);
     phaseIncrement = (twoPi * currentFrequency) / currentSampleRate;
+}
+
+float MySynthAudioProcessor::sanitiseCutoff (float cutoffHz) const noexcept
+{
+    // StateVariableTPTFilter requires 0 < cutoff < Nyquist. Stay a little
+    // under Nyquist so the coefficient tan() stays finite.
+    const float upper = juce::jmax (21.0f, (float) (currentSampleRate * 0.49));
+    return juce::jlimit (20.0f, upper, cutoffHz);
+}
+
+void MySynthAudioProcessor::updateLowpass (float cutoffHz, float resonance)
+{
+    const float safeCutoff = sanitiseCutoff (cutoffHz);
+    const float safeResonance = juce::jlimit (0.0f, 1.0f, resonance);
+
+    if (juce::approximatelyEqual (safeCutoff, appliedCutoffHz)
+        && juce::approximatelyEqual (safeResonance, appliedResonance))
+        return;
+
+    appliedCutoffHz = safeCutoff;
+    appliedResonance = safeResonance;
+    lowpassFilter.setCutoffFrequency (safeCutoff);
+    lowpassFilter.setResonance (resonanceToQ (safeResonance));
 }
 
 float MySynthAudioProcessor::polyBLEP (double t, double dt) noexcept
@@ -252,6 +351,18 @@ void MySynthAudioProcessor::popNote (int noteNumber)
     }
 }
 
+void MySynthAudioProcessor::silenceAllVoices()
+{
+    clearHeldNotes();
+    currentNote = -1;
+    currentVelocity = 0.0f;
+    phaseIncrement = 0.0;
+    noteIsOn.store (false, std::memory_order_relaxed);
+    // Snap the amp. A 5 ms fade would re-excite a high-Q filter after the reset.
+    ampEnvelope.setCurrentAndTargetValue (0.0f);
+    lowpassFilter.reset();
+}
+
 void MySynthAudioProcessor::refreshVoiceFromStack (bool resetPhase)
 {
     if (heldNoteCount <= 0)
@@ -278,6 +389,7 @@ void MySynthAudioProcessor::handleMidiEvent (const juce::MidiMessage& message)
 {
     if (message.isNoteOn())
     {
+        // Filter state is left running so a legato note does not click.
         const float velocity = juce::jlimit (0.0f, 1.0f, message.getFloatVelocity());
         pushNote (message.getNoteNumber(), velocity > 0.0f ? velocity : 1.0f);
         refreshVoiceFromStack (true);
@@ -289,8 +401,7 @@ void MySynthAudioProcessor::handleMidiEvent (const juce::MidiMessage& message)
     }
     else if (message.isAllNotesOff() || message.isAllSoundOff())
     {
-        clearHeldNotes();
-        refreshVoiceFromStack (false);
+        silenceAllVoices();
     }
 }
 
@@ -314,11 +425,16 @@ void MySynthAudioProcessor::renderSamples (juce::AudioBuffer<float>& buffer, int
         const float env = ampEnvelope.getNextValue();
         const float amplitude = level * currentVelocity * outputGain * env;
 
+        const float cutoffHz = cutoffSmoothed.getNextValue();
+        const float resonance = resonanceSmoothed.getNextValue();
+        updateLowpass (cutoffHz, resonance);
+
         float value = 0.0f;
 
         if (amplitude > 1.0e-6f && currentNote >= 0)
         {
             value = renderOscillatorSample (phase, phaseIncrement, waveform) * amplitude;
+            value *= resonanceMakeup (resonance);
             phase += phaseIncrement;
 
             while (phase >= twoPi)
@@ -333,6 +449,9 @@ void MySynthAudioProcessor::renderSamples (juce::AudioBuffer<float>& buffer, int
             currentVelocity = 0.0f;
             phaseIncrement = 0.0;
         }
+
+        // Keep filtering silence so resonance can ring out instead of clicking off.
+        value = lowpassFilter.processSample (0, value);
 
         blockPeak = juce::jmax (blockPeak, std::abs (value));
 
@@ -353,8 +472,12 @@ void MySynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
 
     const float levelTarget = oscLevelParam != nullptr ? oscLevelParam->load() : 0.75f;
     const float tuneTarget = oscTuneParam != nullptr ? oscTuneParam->load() : 0.0f;
+    const float cutoffTarget = filterCutoffParam != nullptr ? filterCutoffParam->load() : 8000.0f;
+    const float resonanceTarget = filterResonanceParam != nullptr ? filterResonanceParam->load() : 0.2f;
     levelSmoothed.setTargetValue (levelTarget);
     tuneSmoothed.setTargetValue (tuneTarget);
+    cutoffSmoothed.setTargetValue (juce::jmax (20.0f, cutoffTarget));
+    resonanceSmoothed.setTargetValue (resonanceTarget);
 
     const int numSamples = buffer.getNumSamples();
     int samplePos = 0;
@@ -373,6 +496,8 @@ void MySynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
     if (samplePos < numSamples)
         renderSamples (buffer, samplePos, numSamples - samplePos);
 
+    lowpassFilter.snapToZero();
+
     // Keep rendering through the clickless release tail after the last note-off.
     if (! noteIsOn.load (std::memory_order_relaxed)
         && ! ampEnvelope.isSmoothing()
@@ -386,6 +511,7 @@ void MySynthAudioProcessor::processBlockBypassed (juce::AudioBuffer<float>& buff
 {
     juce::ignoreUnused (midiMessages);
     buffer.clear();
+    lowpassFilter.reset();
     outputPeak.store (0.0f, std::memory_order_relaxed);
 }
 

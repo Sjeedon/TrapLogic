@@ -19,6 +19,7 @@ private:
     void paintSectionIndex (juce::Graphics& g, juce::Rectangle<int> area) const;
     void updateOscDisplay (int waveformIndex);
     void setupOscillatorAttachments();
+    void setupFilterAttachments();
 
     MySynthAudioProcessor& audioProcessor;
 
@@ -42,7 +43,7 @@ private:
 
     NeoSelector filterType { { "LP", "BP", "HP" }, TrapLogicColours::accent(), 0 };
     NeoKnob cutoff    { "Cutoff", TrapLogicColours::accent(), 20.0, 20000.0, 8000.0, " Hz",
-                        NeoKnob::SizeHint::Primary };
+                        NeoKnob::SizeHint::Primary, NeoKnob::Mapping::Logarithmic };
     NeoKnob resonance { "Res",    TrapLogicColours::accent(), 0.0, 1.0, 0.2 };
 
     NeoKnob attack  { "A", TrapLogicColours::accent(), 0.0, 2.0, 0.01, "s" };
@@ -63,6 +64,8 @@ private:
     std::unique_ptr<juce::ParameterAttachment> waveAttachment;
     std::unique_ptr<juce::ParameterAttachment> tuneAttachment;
     std::unique_ptr<juce::ParameterAttachment> levelAttachment;
+    std::unique_ptr<juce::ParameterAttachment> cutoffAttachment;
+    std::unique_ptr<juce::ParameterAttachment> resonanceAttachment;
 
     float displayedMeterLevel = 0.0f;
 

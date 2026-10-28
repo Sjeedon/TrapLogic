@@ -1,15 +1,18 @@
 #pragma once
 
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_dsp/juce_dsp.h>
 #include <atomic>
 
 class MySynthAudioProcessor : public juce::AudioProcessor
 {
 public:
-    static constexpr const char* paramOscWaveform = "oscWaveform";
-    static constexpr const char* paramOscTune     = "oscTune";
-    static constexpr const char* paramOscLevel    = "oscLevel";
-    static constexpr int stateVersion = 1;
+    static constexpr const char* paramOscWaveform     = "oscWaveform";
+    static constexpr const char* paramOscTune         = "oscTune";
+    static constexpr const char* paramOscLevel        = "oscLevel";
+    static constexpr const char* paramFilterCutoff    = "filterCutoff";
+    static constexpr const char* paramFilterResonance = "filterResonance";
+    static constexpr int stateVersion = 2;
 
     MySynthAudioProcessor();
     ~MySynthAudioProcessor() override;
@@ -59,7 +62,10 @@ private:
     void popNote (int noteNumber);
     void clearHeldNotes();
     void refreshVoiceFromStack (bool resetPhase);
+    void silenceAllVoices();
     void updatePhaseIncrement (float tuneSemitones);
+    void updateLowpass (float cutoffHz, float resonance);
+    float sanitiseCutoff (float cutoffHz) const noexcept;
     void renderSamples (juce::AudioBuffer<float>& buffer, int startSample, int numSamples);
 
     static float polyBLEP (double t, double dt) noexcept;
@@ -72,6 +78,8 @@ private:
     std::atomic<float>* oscWaveformParam = nullptr;
     std::atomic<float>* oscTuneParam = nullptr;
     std::atomic<float>* oscLevelParam = nullptr;
+    std::atomic<float>* filterCutoffParam = nullptr;
+    std::atomic<float>* filterResonanceParam = nullptr;
 
     double currentSampleRate = 44100.0;
     double currentFrequency = 440.0;
@@ -88,11 +96,20 @@ private:
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> ampEnvelope;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> levelSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> tuneSmoothed;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative> cutoffSmoothed;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> resonanceSmoothed;
+
+    // Mono TPT low-pass. The oscillator is mono, so one channel is enough;
+    // the filtered sample is copied to every output channel.
+    juce::dsp::StateVariableTPTFilter<float> lowpassFilter;
+    float appliedCutoffHz = -1.0f;
+    float appliedResonance = -1.0f;
 
     std::atomic<float> outputPeak { 0.0f };
 
     static constexpr float clicklessSeconds = 0.005f;
     static constexpr float paramSmoothSeconds = 0.02f;
+    static constexpr float filterTailSeconds = 1.0f;
     static constexpr float outputGain = 0.2f;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MySynthAudioProcessor)
