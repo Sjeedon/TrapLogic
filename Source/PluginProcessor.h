@@ -62,6 +62,7 @@ private:
     void popNote (int noteNumber);
     void clearHeldNotes();
     void refreshVoiceFromStack (bool resetPhase);
+    void silenceAllVoices();
     void updatePhaseIncrement (float tuneSemitones);
     void updateLowpass (float cutoffHz, float resonance);
     float sanitiseCutoff (float cutoffHz) const noexcept;

@@ -9,11 +9,23 @@ namespace
     constexpr float butterworthQ = 0.70710678f;
     constexpr float maxResonanceQ = 10.0f;
 
+    // 0 holds the raw peak (it clips). 1 flattens it. In between, the peak
+    // still rises with the knob. 0.5 keeps a square fundamental on the cutoff
+    // under full scale at Level 1: uncompensated peak is about
+    // outputGain * Q * 4/pi ≈ 2.55, and sqrt(Qmin/Q) brings that to ≈ 0.68.
+    constexpr float resonanceCompensationExponent = 0.5f;
+
     // Knob 0 is a flat Butterworth low-pass. Knob 1 is a strong, still-stable peak.
     float resonanceToQ (float resonance) noexcept
     {
         const float t = juce::jlimit (0.0f, 1.0f, resonance);
         return butterworthQ * std::pow (maxResonanceQ / butterworthQ, t);
+    }
+
+    float resonanceMakeup (float resonance) noexcept
+    {
+        const float qNorm = resonanceToQ (resonance) / butterworthQ;
+        return std::pow (qNorm, -resonanceCompensationExponent);
     }
 }
 
@@ -339,6 +351,18 @@ void MySynthAudioProcessor::popNote (int noteNumber)
     }
 }
 
+void MySynthAudioProcessor::silenceAllVoices()
+{
+    clearHeldNotes();
+    currentNote = -1;
+    currentVelocity = 0.0f;
+    phaseIncrement = 0.0;
+    noteIsOn.store (false, std::memory_order_relaxed);
+    // Snap the amp. A 5 ms fade would re-excite a high-Q filter after the reset.
+    ampEnvelope.setCurrentAndTargetValue (0.0f);
+    lowpassFilter.reset();
+}
+
 void MySynthAudioProcessor::refreshVoiceFromStack (bool resetPhase)
 {
     if (heldNoteCount <= 0)
@@ -365,6 +389,7 @@ void MySynthAudioProcessor::handleMidiEvent (const juce::MidiMessage& message)
 {
     if (message.isNoteOn())
     {
+        // Filter state is left running so a legato note does not click.
         const float velocity = juce::jlimit (0.0f, 1.0f, message.getFloatVelocity());
         pushNote (message.getNoteNumber(), velocity > 0.0f ? velocity : 1.0f);
         refreshVoiceFromStack (true);
@@ -376,8 +401,7 @@ void MySynthAudioProcessor::handleMidiEvent (const juce::MidiMessage& message)
     }
     else if (message.isAllNotesOff() || message.isAllSoundOff())
     {
-        clearHeldNotes();
-        refreshVoiceFromStack (false);
+        silenceAllVoices();
     }
 }
 
@@ -410,6 +434,7 @@ void MySynthAudioProcessor::renderSamples (juce::AudioBuffer<float>& buffer, int
         if (amplitude > 1.0e-6f && currentNote >= 0)
         {
             value = renderOscillatorSample (phase, phaseIncrement, waveform) * amplitude;
+            value *= resonanceMakeup (resonance);
             phase += phaseIncrement;
 
             while (phase >= twoPi)

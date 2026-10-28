@@ -59,3 +59,16 @@ target_link_libraries(MySynth
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags
 )
+
+# Offline numeric check for filter headroom and panic silence. Not part of the plugin.
+add_executable(FilterLevelCheck tools/FilterLevelCheck.cpp)
+target_link_libraries(FilterLevelCheck
+    PRIVATE
+        MySynth
+        juce::juce_audio_utils
+        juce::juce_dsp
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_lto_flags
+        juce::juce_recommended_warning_flags)
+target_include_directories(FilterLevelCheck PRIVATE Source)
+target_compile_features(FilterLevelCheck PRIVATE cxx_std_17)
