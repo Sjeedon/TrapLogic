@@ -12,7 +12,22 @@ public:
     static constexpr const char* paramOscLevel        = "oscLevel";
     static constexpr const char* paramFilterCutoff    = "filterCutoff";
     static constexpr const char* paramFilterResonance = "filterResonance";
-    static constexpr int stateVersion = 2;
+    static constexpr const char* paramEnvAttack       = "envAttack";
+    static constexpr const char* paramEnvDecay        = "envDecay";
+    static constexpr const char* paramEnvSustain      = "envSustain";
+    static constexpr const char* paramEnvRelease      = "envRelease";
+
+    // stateVersion 1: oscillator. 2: low-pass. 3: amplitude envelope.
+    // Versions 1 and 2 have no A/D/S/R keys; loading them restores the defaults below.
+    static constexpr int stateVersion = 3;
+
+    // Logarithmic time range. Normalised 0.5 is the geometric centre, sqrt(min*max) ≈ 70.7 ms.
+    static constexpr float envTimeMinSeconds = 0.001f;
+    static constexpr float envTimeMaxSeconds = 5.0f;
+    static constexpr float envAttackDefaultSeconds  = 0.005f;
+    static constexpr float envDecayDefaultSeconds   = 0.250f;
+    static constexpr float envSustainDefault        = 0.700f;
+    static constexpr float envReleaseDefaultSeconds = 0.350f;
 
     MySynthAudioProcessor();
     ~MySynthAudioProcessor() override;
@@ -46,11 +61,50 @@ public:
     bool isNoteActive() const noexcept { return noteIsOn.load (std::memory_order_relaxed); }
     float getOutputPeak() const noexcept { return outputPeak.load (std::memory_order_relaxed); }
 
+    // One oscillator sample, about ±1. The offline level check calls this directly.
+    static float renderOscillatorSample (double phaseRadians,
+                                         double phaseIncrementRadians,
+                                         int waveformIndex) noexcept;
+
     juce::AudioProcessorValueTreeState& getAPVTS() noexcept { return apvts; }
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
 private:
+    // Linear ADSR with the same stages as juce::ADSR. Parameter updates stay
+    // click-free while a note is sounding: juce::ADSR::setParameters rewrites the
+    // release slope and, when sustain is 0, snaps an in-progress release to silence.
+    struct AmplitudeEnvelope
+    {
+        enum class Stage { idle, attack, decay, sustain, release };
+
+        void setSampleRate (double newSampleRate) noexcept;
+        void setParameters (float attackSeconds,
+                            float decaySeconds,
+                            float sustainLevel,
+                            float releaseSeconds) noexcept;
+        void setReleaseTime (float releaseSeconds) noexcept;
+        void reset() noexcept;
+        void noteOn() noexcept;
+        void noteOff() noexcept;
+        float getNextSample() noexcept;
+
+        float getCurrentValue() const noexcept { return level; }
+        bool isActive() const noexcept { return stage != Stage::idle; }
+        bool isReleasing() const noexcept { return stage == Stage::release; }
+
+        Stage stage = Stage::idle;
+        double sampleRate = 44100.0;
+        float attack = 0.0f;
+        float decay = 0.0f;
+        float sustain = 1.0f;
+        float release = 0.0f;
+        float level = 0.0f;
+        float attackRate = 0.0f;
+        float decayRate = 0.0f;
+        float releaseRate = 0.0f;
+    };
+
     struct HeldNote
     {
         int noteNumber = -1;
@@ -61,17 +115,20 @@ private:
     void pushNote (int noteNumber, float velocity);
     void popNote (int noteNumber);
     void clearHeldNotes();
-    void refreshVoiceFromStack (bool resetPhase);
+    void refreshVoiceFromStack (bool triggerAttack);
     void silenceAllVoices();
+    void releaseAllNotes();
+    void updateSustainTarget();
+    void applyEnvelopeParameters();
+    void applyLegacyEnvelopeDefaults();
     void updatePhaseIncrement (float tuneSemitones);
     void updateLowpass (float cutoffHz, float resonance);
     float sanitiseCutoff (float cutoffHz) const noexcept;
     void renderSamples (juce::AudioBuffer<float>& buffer, int startSample, int numSamples);
 
     static float polyBLEP (double t, double dt) noexcept;
-    static float renderOscillatorSample (double phaseRadians,
-                                         double phaseIncrementRadians,
-                                         int waveformIndex) noexcept;
+    // Integral of polyBLEP across one discontinuity. Zero outside a one-sample neighbourhood.
+    static double integratedPolyBLEP (double t, double dt) noexcept;
 
     juce::AudioProcessorValueTreeState apvts;
 
@@ -80,6 +137,10 @@ private:
     std::atomic<float>* oscLevelParam = nullptr;
     std::atomic<float>* filterCutoffParam = nullptr;
     std::atomic<float>* filterResonanceParam = nullptr;
+    std::atomic<float>* envAttackParam = nullptr;
+    std::atomic<float>* envDecayParam = nullptr;
+    std::atomic<float>* envSustainParam = nullptr;
+    std::atomic<float>* envReleaseParam = nullptr;
 
     double currentSampleRate = 44100.0;
     double currentFrequency = 440.0;
@@ -92,10 +153,16 @@ private:
     int currentNote = -1;
     float currentVelocity = 0.0f;
     std::atomic<bool> noteIsOn { false };
+    // Last rendered envelope sample. Note-on resets oscillator phase only while this is closed.
+    float envelopeLevel = 0.0f;
+    // Set in bypass. The next processBlock starts the attack from 0 if a note is still held.
+    bool startEnvelopeAfterBypass = false;
+    bool clearOutputPeak = false;
 
-    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> ampEnvelope;
+    AmplitudeEnvelope amplitudeEnvelope;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> levelSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> tuneSmoothed;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> sustainSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative> cutoffSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> resonanceSmoothed;
 
@@ -107,10 +174,11 @@ private:
 
     std::atomic<float> outputPeak { 0.0f };
 
-    static constexpr float clicklessSeconds = 0.005f;
     static constexpr float paramSmoothSeconds = 0.02f;
     static constexpr float filterTailSeconds = 1.0f;
     static constexpr float outputGain = 0.2f;
+    // Phase is "open" above this. Below it a reset is inaudible.
+    static constexpr float ampOpenThreshold = 1.0e-4f;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MySynthAudioProcessor)
 };
