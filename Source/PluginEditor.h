@@ -53,20 +53,23 @@ private:
     NeoKnob attack  { "A", TrapLogicColours::accent(),
                       (double) MySynthAudioProcessor::envTimeMinSeconds,
                       (double) MySynthAudioProcessor::envTimeMaxSeconds,
-                      (double) MySynthAudioProcessor::envAttackDefaultSeconds, "s",
-                      NeoKnob::SizeHint::Secondary, NeoKnob::Mapping::Logarithmic };
+                      (double) MySynthAudioProcessor::envAttackDefaultSeconds, {},
+                      NeoKnob::SizeHint::Secondary, NeoKnob::Mapping::Logarithmic,
+                      NeoKnob::Readout::EnvelopeSeconds };
     NeoKnob decay   { "D", TrapLogicColours::accent(),
                       (double) MySynthAudioProcessor::envTimeMinSeconds,
                       (double) MySynthAudioProcessor::envTimeMaxSeconds,
-                      (double) MySynthAudioProcessor::envDecayDefaultSeconds, "s",
-                      NeoKnob::SizeHint::Secondary, NeoKnob::Mapping::Logarithmic };
+                      (double) MySynthAudioProcessor::envDecayDefaultSeconds, {},
+                      NeoKnob::SizeHint::Secondary, NeoKnob::Mapping::Logarithmic,
+                      NeoKnob::Readout::EnvelopeSeconds };
     NeoKnob sustain { "S", TrapLogicColours::accent(), 0.0, 1.0,
                       (double) MySynthAudioProcessor::envSustainDefault };
     NeoKnob release { "R", TrapLogicColours::accent(),
                       (double) MySynthAudioProcessor::envTimeMinSeconds,
                       (double) MySynthAudioProcessor::envTimeMaxSeconds,
-                      (double) MySynthAudioProcessor::envReleaseDefaultSeconds, "s",
-                      NeoKnob::SizeHint::Secondary, NeoKnob::Mapping::Logarithmic };
+                      (double) MySynthAudioProcessor::envReleaseDefaultSeconds, {},
+                      NeoKnob::SizeHint::Secondary, NeoKnob::Mapping::Logarithmic,
+                      NeoKnob::Readout::EnvelopeSeconds };
 
     NeoKnob lfoRate   { "Rate",   TrapLogicColours::accent(), 0.1, 20.0, 2.5, " Hz" };
     NeoKnob lfoAmount { "Amount", TrapLogicColours::accent(), 0.0, 1.0, 0.35 };

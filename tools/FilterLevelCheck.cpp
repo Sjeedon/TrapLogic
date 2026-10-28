@@ -1,4 +1,5 @@
 #include "PluginProcessor.h"
+#include "UI/TrapLogicControls.h"
 
 #include <cmath>
 #include <cstdlib>
@@ -638,14 +639,12 @@ namespace
         return peak;
     }
 
-    // First window whose peak crosses `threshold`. Returns the window start, or -1.
-    int firstWindowAtLeast (const std::vector<float>& samples, float threshold, int width)
+    // First sample whose absolute value reaches `threshold`, or -1.
+    // A 128-sample window peak used to return the window start, about 2.2 ms early.
+    int firstSampleAtLeast (const std::vector<float>& samples, float threshold)
     {
-        if (width <= 0 || (int) samples.size() <= width)
-            return -1;
-
-        for (int i = 0; i + width <= (int) samples.size(); ++i)
-            if (windowPeak (samples, i, width) >= threshold)
+        for (int i = 0; i < (int) samples.size(); ++i)
+            if (std::abs (samples[(size_t) i]) >= threshold)
                 return i;
 
         return -1;
@@ -719,6 +718,48 @@ namespace
             std::cout << "tailSeconds " << tail << '\n';
             expect (tail + 1.0e-6 >= (double) MySynthAudioProcessor::envTimeMaxSeconds, "tail shorter than max release");
             expect (tail > 1.0, "tail still fixed at 1s");
+
+            std::cout << "\nenvelope time text\n";
+            std::cout << "id seconds knob host label\n";
+
+            const float readoutSeconds[] = { 0.001f, 0.005f, 0.070f, 0.250f, 5.0f };
+            const char* timeIds[] = {
+                MySynthAudioProcessor::paramEnvAttack,
+                MySynthAudioProcessor::paramEnvDecay,
+                MySynthAudioProcessor::paramEnvRelease
+            };
+
+            for (const char* id : timeIds)
+            {
+                auto* parameter = dynamic_cast<juce::RangedAudioParameter*> (
+                    processor.getAPVTS().getParameter (id));
+
+                if (parameter == nullptr)
+                {
+                    expect (false, "missing time parameter");
+                    continue;
+                }
+
+                for (float seconds : readoutSeconds)
+                {
+                    setRealValue (processor, id, seconds);
+                    const float stored = parameter->convertFrom0to1 (parameter->getValue());
+                    const auto knob = NeoKnob::formatEnvelopeSeconds ((double) stored);
+                    const auto host = parameter->getText (parameter->getValue(), 0);
+                    const auto parsed = NeoKnob::parseEnvelopeSeconds (host);
+
+                    std::cout << "timeText " << id
+                              << " seconds " << seconds
+                              << " knob \"" << knob.toRawUTF8()
+                              << "\" host \"" << host.toRawUTF8()
+                              << "\" label \"" << parameter->getLabel().toRawUTF8()
+                              << "\"\n";
+
+                    expect (host == knob, "knob and host time text differ");
+                    expect (parameter->getLabel().isEmpty(), "time label would be appended to the unit");
+                    expect (NeoKnob::formatEnvelopeSeconds ((double) parsed) == host, "time text did not parse");
+                }
+            }
         }
 
         std::cout << "\nenvelope timing (sine, level 1, cutoff 20 kHz, resonance 0)\n";
@@ -736,13 +777,18 @@ namespace
             const int settledAt = (int) std::llround (sampleRate * (attackSeconds + 0.12));
             const float settled = windowPeak (samples, settledAt, cycle);
             const float threshold = settled * 0.90f;
-            const int hit = firstWindowAtLeast (samples, threshold, cycle);
+            const int hit = firstSampleAtLeast (samples, threshold);
             const double measured = hit < 0 ? -1.0 : (double) hit / sampleRate;
             const double expected = 0.90 * (double) attackSeconds;
 
             std::cout << "stage attack " << attackSeconds
                       << ' ' << measured
                       << ' ' << expected
+                      << '\n';
+            std::cout << "attack90 settingMs " << (attackSeconds * 1000.0)
+                      << " measuredMs " << (hit < 0 ? -1.0 : measured * 1000.0)
+                      << " sample " << hit
+                      << " expectedMs " << (expected * 1000.0)
                       << '\n';
 
             const double tolerance = std::max (0.012, expected * 0.15);

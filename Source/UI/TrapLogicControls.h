@@ -28,6 +28,10 @@ public:
     enum class SizeHint { Secondary, Primary };
     enum class Mapping { Linear, Logarithmic };
 
+    // Envelope times are stored in seconds. Under 100 ms the readout switches
+    // to milliseconds so 1 ms does not draw as "0.00 s".
+    enum class Readout { Standard, EnvelopeSeconds };
+
     NeoKnob (juce::String labelToUse,
              juce::Colour accentToUse,
              double minValue = 0.0,
@@ -35,7 +39,12 @@ public:
              double initialValue = 0.5,
              juce::String valueSuffix = {},
              SizeHint sizeHint = SizeHint::Secondary,
-             Mapping mapping = Mapping::Linear);
+             Mapping mapping = Mapping::Linear,
+             Readout readout = Readout::Standard);
+
+    // Shared with the host parameter text so the knob and the host match.
+    static juce::String formatEnvelopeSeconds (double seconds);
+    static float parseEnvelopeSeconds (const juce::String& text);
 
     void paint (juce::Graphics& g) override;
     void mouseDown (const juce::MouseEvent& e) override;
@@ -64,6 +73,7 @@ private:
     juce::String suffix;
     SizeHint sizeHint = SizeHint::Secondary;
     Mapping mapping = Mapping::Linear;
+    Readout readout = Readout::Standard;
     double minimum = 0.0;
     double maximum = 1.0;
     double value = 0.5;

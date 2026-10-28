@@ -51,16 +51,48 @@ NeoKnob::NeoKnob (juce::String labelToUse,
                   double initialValue,
                   juce::String valueSuffix,
                   SizeHint hint,
-                  Mapping mappingToUse)
+                  Mapping mappingToUse,
+                  Readout readoutToUse)
     : label (std::move (labelToUse)),
       accent (accentToUse),
       suffix (std::move (valueSuffix)),
       sizeHint (hint),
       mapping (mappingToUse),
+      readout (readoutToUse),
       minimum (minValue),
       maximum (maxValue),
       value (juce::jlimit (minValue, maxValue, initialValue))
 {
+}
+
+juce::String NeoKnob::formatEnvelopeSeconds (double seconds)
+{
+    // Two-decimal seconds hide the bottom of the 1 ms–5 s range.
+    constexpr double millisecondCutoff = 0.1;
+
+    if (seconds < millisecondCutoff)
+    {
+        auto text = juce::String (seconds * 1000.0, 1);
+
+        if (text.endsWith (".0"))
+            text = text.dropLastCharacters (2);
+
+        return text + " ms";
+    }
+
+    return juce::String (seconds, 2) + " s";
+}
+
+float NeoKnob::parseEnvelopeSeconds (const juce::String& text)
+{
+    const auto trimmed = text.trim();
+    const float number = trimmed.getFloatValue();
+
+    // "ms" has to win over a trailing "s", or "5 ms" parses as 5 seconds.
+    if (trimmed.containsIgnoreCase ("ms"))
+        return number * 0.001f;
+
+    return number;
 }
 
 float NeoKnob::getNormalised() const
@@ -93,6 +125,9 @@ double NeoKnob::valueFromNormalised (double proportion) const
 
 juce::String NeoKnob::formatValue() const
 {
+    if (readout == Readout::EnvelopeSeconds)
+        return formatEnvelopeSeconds (value);
+
     juce::String valueText;
 
     if (maximum - minimum >= 50.0)
