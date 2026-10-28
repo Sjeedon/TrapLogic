@@ -96,6 +96,8 @@ private:
     int currentNote = -1;
     float currentVelocity = 0.0f;
     std::atomic<bool> noteIsOn { false };
+    // Set in bypass. The 5 ms attack is armed on the next processBlock, from 0.
+    bool startAmpRampAfterBypass = false;
 
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> ampEnvelope;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> levelSmoothed;

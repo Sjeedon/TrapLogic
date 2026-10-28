@@ -474,6 +474,79 @@ namespace
                     during > silence || active || firstAfter > silence || later > silence);
         }
 
+        // Largest sample-to-sample step as bypass ends with a note still held.
+        // Previous sample is silence. The window is the first 8 samples, which
+        // is where a snapped amp jumps and where the 5 ms ramp is still small.
+        std::cout << "\nunbypass onset step (held note, cutoff 20 kHz, resonance 0, level 1)\n";
+        std::cout << "unbypass waveform worstFirstStep worstEarlyStep offset laterPeak\n";
+
+        const char* waveformNames[] = { "sine", "saw", "square", "triangle" };
+        constexpr int earlySamples = 8;
+        constexpr float onsetLimit = 0.05f;
+
+        for (int waveform = 0; waveform < 4; ++waveform)
+        {
+            float worstFirst = 0.0f;
+            float worstEarly = 0.0f;
+            int worstOffset = 0;
+            float laterAtWorst = 0.0f;
+            bool stayedActive = true;
+
+            for (int offset = 0; offset < 100; offset += 4)
+            {
+                MySynthAudioProcessor processor;
+                prepareOpenVoice (processor, waveform);
+                juce::AudioBuffer<float> buffer (2, blockSize);
+                juce::MidiBuffer midi;
+                float ignored = 0.0f;
+
+                midi.addEvent (juce::MidiMessage::noteOn (1, 69, 1.0f), offset);
+                render (processor, buffer, midi, 8, ignored);
+
+                const float during = runBypassed (processor, midi, 3);
+                stayedActive = stayedActive && processor.isNoteActive();
+
+                processor.processBlock (buffer, midi);
+                midi.clear();
+
+                const float first = std::abs (buffer.getSample (0, 0));
+                float early = first;
+                float previous = 0.0f;
+
+                for (int i = 0; i < earlySamples; ++i)
+                {
+                    const float x = buffer.getSample (0, i);
+                    early = std::max (early, std::abs (x - previous));
+                    previous = x;
+                }
+
+                float later = bufferPeakAllChannels (buffer);
+                render (processor, buffer, midi, 8, later);
+
+                worstFirst = std::max (worstFirst, first);
+
+                if (early > worstEarly)
+                {
+                    worstEarly = early;
+                    worstOffset = offset;
+                    laterAtWorst = later;
+                }
+
+                if (during > silence || first > onsetLimit || early > onsetLimit || later < audible)
+                    failed = true;
+            }
+
+            std::cout << "unbypass " << waveformNames[waveform]
+                      << ' ' << worstFirst
+                      << ' ' << worstEarly
+                      << ' ' << worstOffset
+                      << ' ' << laterAtWorst
+                      << '\n';
+
+            if (! stayedActive)
+                failed = true;
+        }
+
         return failed;
     }
 }

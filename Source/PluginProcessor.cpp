@@ -156,6 +156,7 @@ void MySynthAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBloc
 {
     currentSampleRate = sampleRate > 0.0 ? sampleRate : 44100.0;
 
+    startAmpRampAfterBypass = false;
     ampEnvelope.reset (currentSampleRate, (double) clicklessSeconds);
     levelSmoothed.reset (currentSampleRate, (double) paramSmoothSeconds);
     tuneSmoothed.reset (currentSampleRate, (double) paramSmoothSeconds);
@@ -201,6 +202,7 @@ void MySynthAudioProcessor::reset()
     phase = 0.0;
     phaseIncrement = 0.0;
     ampEnvelope.setCurrentAndTargetValue (0.0f);
+    startAmpRampAfterBypass = false;
     lowpassFilter.reset();
     outputPeak.store (0.0f, std::memory_order_relaxed);
 }
@@ -510,6 +512,17 @@ void MySynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
     cutoffSmoothed.setTargetValue (juce::jmax (20.0f, cutoffTarget));
     resonanceSmoothed.setTargetValue (resonanceTarget);
 
+    // Bypass leaves the amp at 0 and does not run the ramp. A held note
+    // starts the 5 ms attack on this first sounding block.
+    if (startAmpRampAfterBypass)
+    {
+        startAmpRampAfterBypass = false;
+        ampEnvelope.setCurrentAndTargetValue (0.0f);
+
+        if (heldNoteCount > 0)
+            ampEnvelope.setTargetValue (1.0f);
+    }
+
     const int numSamples = buffer.getNumSamples();
     int samplePos = 0;
 
@@ -549,9 +562,12 @@ void MySynthAudioProcessor::processBlockBypassed (juce::AudioBuffer<float>& buff
 
     noteIsOn.store (heldNoteCount > 0, std::memory_order_relaxed);
 
-    // Nothing is rendered here, so the 5 ms amp ramp would not move and would
-    // come out as a tail after bypass. Sit on the stack's steady level instead.
-    ampEnvelope.setCurrentAndTargetValue (heldNoteCount > 0 ? 1.0f : 0.0f);
+    // Note-ons and note-offs update the stack above. The amp stays at 0, and
+    // the 5 ms ramp is not armed or advanced here: a long bypass would
+    // otherwise spend the attack in silence. processBlock starts it from 0
+    // if a note is still held.
+    ampEnvelope.setCurrentAndTargetValue (0.0f);
+    startAmpRampAfterBypass = true;
 
     lowpassFilter.reset();
     outputPeak.store (0.0f, std::memory_order_relaxed);
