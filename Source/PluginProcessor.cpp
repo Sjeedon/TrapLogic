@@ -231,7 +231,8 @@ void MySynthAudioProcessor::updateLowpass (float cutoffHz, float resonance)
     const float safeCutoff = sanitiseCutoff (cutoffHz);
     const float safeResonance = juce::jlimit (0.0f, 1.0f, resonance);
 
-    if (safeCutoff == appliedCutoffHz && safeResonance == appliedResonance)
+    if (juce::approximatelyEqual (safeCutoff, appliedCutoffHz)
+        && juce::approximatelyEqual (safeResonance, appliedResonance))
         return;
 
     appliedCutoffHz = safeCutoff;
