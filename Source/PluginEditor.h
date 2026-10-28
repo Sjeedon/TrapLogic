@@ -18,6 +18,8 @@ private:
     void paintHeader (juce::Graphics& g, juce::Rectangle<int> area) const;
     void paintSectionIndex (juce::Graphics& g, juce::Rectangle<int> area) const;
     void updateOscDisplay (int waveformIndex);
+    void updateFilterDisplay();
+    void updateEnvelopeDisplay();
     void setupOscillatorAttachments();
     void setupFilterAttachments();
     void setupEnvelopeAttachments();
@@ -92,6 +94,8 @@ private:
     std::unique_ptr<juce::ParameterAttachment> releaseAttachment;
 
     float displayedMeterLevel = 0.0f;
+    // -1 until the timer has copied the host sample rate onto the filter trace.
+    double displayedFilterSampleRate = -1.0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MySynthAudioProcessorEditor)
 };

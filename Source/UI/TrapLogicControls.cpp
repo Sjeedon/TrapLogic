@@ -407,12 +407,18 @@ OledDisplay::OledDisplay (Mode modeToUse, juce::Colour accentToUse)
 
 void OledDisplay::setCaption (juce::String newCaption)
 {
+    if (caption == newCaption)
+        return;
+
     caption = std::move (newCaption);
     repaint();
 }
 
 void OledDisplay::setSecondaryText (juce::String newText)
 {
+    if (secondary == newText)
+        return;
+
     secondary = std::move (newText);
     repaint();
 }
@@ -425,6 +431,46 @@ void OledDisplay::setWaveformIndex (int newIndex)
         return;
 
     waveformIndex = limited;
+    repaint();
+}
+
+void OledDisplay::setFilterResponse (float cutoffHz, float resonance, double sampleRate)
+{
+    const float cutoff = juce::jlimit (20.0f, 20000.0f, cutoffHz);
+    const float res = juce::jlimit (0.0f, 1.0f, resonance);
+    const double rate = sampleRate > 0.0 ? sampleRate : 44100.0;
+
+    if (juce::approximatelyEqual (cutoff, filterCutoffHz)
+        && juce::approximatelyEqual (res, filterResonance)
+        && std::abs (rate - filterSampleRate) < 0.5)
+        return;
+
+    filterCutoffHz = cutoff;
+    filterResonance = res;
+    filterSampleRate = rate;
+    repaint();
+}
+
+void OledDisplay::setEnvelopeShape (float attackSeconds,
+                                    float decaySeconds,
+                                    float sustainLevel,
+                                    float releaseSeconds)
+{
+    const float attack = juce::jlimit (0.001f, 5.0f, attackSeconds);
+    const float decay = juce::jlimit (0.001f, 5.0f, decaySeconds);
+    const float sustain = juce::jlimit (0.0f, 1.0f, sustainLevel);
+    const float release = juce::jlimit (0.001f, 5.0f, releaseSeconds);
+
+    if (juce::approximatelyEqual (attack, envAttackSeconds)
+        && juce::approximatelyEqual (decay, envDecaySeconds)
+        && juce::approximatelyEqual (sustain, envSustainLevel)
+        && juce::approximatelyEqual (release, envReleaseSeconds))
+        return;
+
+    envAttackSeconds = attack;
+    envDecaySeconds = decay;
+    envSustainLevel = sustain;
+    envReleaseSeconds = release;
     repaint();
 }
 
@@ -521,45 +567,195 @@ void OledDisplay::paintWaveform (juce::Graphics& g, juce::Rectangle<float> area)
     g.strokePath (path, juce::PathStrokeType (1.4f, joint));
 }
 
+namespace
+{
+    // Same numbers as the low-pass in PluginProcessor.cpp. Knob 0 is Butterworth
+    // Q, knob 1 is Q = 10, and the oscillator is scaled by Q^-0.5 before the filter.
+    constexpr float butterworthQ = 0.70710678f;
+    constexpr float maxResonanceQ = 10.0f;
+    constexpr float resonanceCompensationExponent = 0.5f;
+
+    constexpr float filterFreqMinHz = 20.0f;
+    constexpr float filterFreqMaxHz = 20000.0f;
+    // +12 dB clears the compensated peak (about +8.5 dB at full resonance).
+    // -48 dB shows four octaves of the 12 dB/oct slope before the trace sits on the floor.
+    constexpr float filterDbTop = 12.0f;
+    constexpr float filterDbBottom = -48.0f;
+
+    float resonanceToQ (float resonance) noexcept
+    {
+        const float t = juce::jlimit (0.0f, 1.0f, resonance);
+        return butterworthQ * std::pow (maxResonanceQ / butterworthQ, t);
+    }
+
+    float resonanceMakeup (float resonance) noexcept
+    {
+        const float qNorm = resonanceToQ (resonance) / butterworthQ;
+        return std::pow (qNorm, -resonanceCompensationExponent);
+    }
+
+    // StateVariableTPTFilter rejects cutoff >= Nyquist. The processor stops at 0.49 * fs.
+    float sanitiseCutoff (float cutoffHz, double sampleRate) noexcept
+    {
+        const float upper = juce::jmax (21.0f, (float) (sampleRate * 0.49));
+        return juce::jlimit (20.0f, upper, cutoffHz);
+    }
+
+    // Magnitude of juce::dsp::StateVariableTPTFilter low-pass.
+    // g = tan(pi * fc / fs), R2 = 1/Q, and the bilinear warping is tan(pi * f / fs) / g.
+    // At fc the gain is Q. Checked against the filter's difference equation.
+    float tptLowpassMagnitude (float frequencyHz, float cutoffHz, float q, double sampleRate) noexcept
+    {
+        if (sampleRate <= 0.0 || cutoffHz <= 0.0f || q <= 0.0f || ! std::isfinite (frequencyHz))
+            return 0.0f;
+
+        if (frequencyHz <= 0.0f)
+            return 1.0f;
+
+        if (frequencyHz >= (float) (sampleRate * 0.49))
+            return 0.0f;
+
+        const double g = std::tan (juce::MathConstants<double>::pi * (double) cutoffHz / sampleRate);
+        const double warped = std::tan (juce::MathConstants<double>::pi * (double) frequencyHz / sampleRate);
+
+        if (! std::isfinite (g) || ! std::isfinite (warped) || g <= 0.0)
+            return 0.0f;
+
+        const double omega = warped / g;
+        const double omegaSq = omega * omega;
+        const double qTerm = omega / (double) q;
+        const double denom = std::sqrt ((1.0 - omegaSq) * (1.0 - omegaSq) + qTerm * qTerm);
+
+        if (! std::isfinite (denom) || denom <= 1.0e-20)
+            return 0.0f;
+
+        return (float) (1.0 / denom);
+    }
+}
+
 void OledDisplay::paintFilter (juce::Graphics& g, juce::Rectangle<float> area) const
 {
+    constexpr int numDivisions = 64;
+    constexpr int freqCapacity = numDivisions + 2;
+
+    const float cutoff = sanitiseCutoff (filterCutoffHz, filterSampleRate);
+    const float q = resonanceToQ (filterResonance);
+    const float makeup = resonanceMakeup (filterResonance);
+
+    const float left = area.getX();
+    const float width = juce::jmax (1.0f, area.getWidth());
+    const float top = area.getY() + 1.5f;
+    const float bottom = area.getBottom() - 1.5f;
+    const float height = juce::jmax (1.0f, bottom - top);
+    const float dbSpan = filterDbTop - filterDbBottom;
+    const float logSpan = std::log (filterFreqMaxHz / filterFreqMinHz);
+
+    float freqs[freqCapacity];
+    int count = 0;
+    bool insertedCutoff = cutoff < filterFreqMinHz || cutoff > filterFreqMaxHz;
+
+    for (int i = 0; i <= numDivisions; ++i)
+    {
+        const float freq = filterFreqMinHz
+                           * std::pow (filterFreqMaxHz / filterFreqMinHz,
+                                       (float) i / (float) numDivisions);
+
+        if (! insertedCutoff && cutoff <= freq)
+        {
+            if (freq - cutoff > 0.05f && count < freqCapacity)
+                freqs[count++] = cutoff;
+
+            insertedCutoff = true;
+        }
+
+        if (count < freqCapacity)
+            freqs[count++] = freq;
+    }
+
     juce::Path path;
-    path.startNewSubPath (area.getX(), area.getBottom() - 6.0f);
-    path.lineTo (area.getX() + area.getWidth() * 0.52f, area.getY() + 7.0f);
-    path.quadraticTo (area.getX() + area.getWidth() * 0.70f, area.getY() + 5.0f,
-                      area.getRight() - 3.0f, area.getBottom() - 3.0f);
+
+    for (int i = 0; i < count; ++i)
+    {
+        const float freq = freqs[i];
+        const float gain = makeup * tptLowpassMagnitude (freq, cutoff, q, filterSampleRate);
+        const float db = gain > 0.0f ? juce::jmax (filterDbBottom, 20.0f * std::log10 (gain))
+                                     : filterDbBottom;
+        const float clamped = juce::jlimit (filterDbBottom, filterDbTop, db);
+        const float x = left + width * (std::log (freq / filterFreqMinHz) / logSpan);
+        const float y = bottom - ((clamped - filterDbBottom) / dbSpan) * height;
+
+        if (i == 0)
+            path.startNewSubPath (x, y);
+        else
+            path.lineTo (x, y);
+    }
 
     auto fill = path;
-    fill.lineTo (area.getRight(), area.getBottom());
-    fill.lineTo (area.getX(), area.getBottom());
+    fill.lineTo (left + width, bottom);
+    fill.lineTo (left, bottom);
     fill.closeSubPath();
+
     g.setColour (accent.withAlpha (0.14f));
     g.fillPath (fill);
 
     g.setColour (accent);
-    g.strokePath (path, juce::PathStrokeType (1.5f, juce::PathStrokeType::curved));
+    g.strokePath (path, juce::PathStrokeType (1.5f,
+                                              juce::PathStrokeType::mitered,
+                                              juce::PathStrokeType::rounded));
 }
 
 void OledDisplay::paintEnvelope (juce::Graphics& g, juce::Rectangle<float> area) const
 {
-    juce::Path path;
-    const auto x0 = area.getX();
-    const auto x1 = area.getX() + area.getWidth() * 0.18f;
-    const auto x2 = area.getX() + area.getWidth() * 0.40f;
-    const auto x3 = area.getX() + area.getWidth() * 0.70f;
-    const auto x4 = area.getRight();
-    const auto top = area.getY() + 5.0f;
-    const auto bottom = area.getBottom() - 3.0f;
-    const auto sustain = area.getY() + area.getHeight() * 0.48f;
+    // Attack, decay and release cover 1 ms–5 s. A linear axis would draw 1 ms as
+    // a vertical step, so each of those stages takes width proportional to
+    // log(time / 1 ms), with a 4 px minimum so the shortest ramp is still visible.
+    // 5 s takes the whole of that stage's share. Sustain has no time parameter;
+    // it is a fixed 24% hold so the level stays readable. Inside a stage the
+    // line is straight: the amplitude envelope itself is linear.
+    constexpr float minSeconds = 0.001f;
+    constexpr float maxSeconds = 5.0f;
+    constexpr float sustainFraction = 0.24f;
+    constexpr float minStagePx = 4.0f;
+    const float logSpan = std::log (maxSeconds / minSeconds);
 
+    const auto logNorm = [logSpan] (float seconds)
+    {
+        const float clamped = juce::jlimit (minSeconds, maxSeconds, seconds);
+        return std::log (clamped / minSeconds) / logSpan;
+    };
+
+    const float width = juce::jmax (1.0f, area.getWidth());
+    const float variable = juce::jmax (0.0f, width * (1.0f - sustainFraction) - 3.0f * minStagePx);
+    const float logAttack = logNorm (envAttackSeconds);
+    const float logDecay = logNorm (envDecaySeconds);
+    const float logRelease = logNorm (envReleaseSeconds);
+    const float logSum = logAttack + logDecay + logRelease;
+
+    const auto share = [variable, logSum] (float weight)
+    {
+        return minStagePx + (logSum > 0.0f ? variable * (weight / logSum) : 0.0f);
+    };
+
+    const float attackWidth = share (logAttack);
+    const float decayWidth = share (logDecay);
+    const float releaseWidth = share (logRelease);
+    const float sustainWidth = juce::jmax (0.0f, width - (attackWidth + decayWidth + releaseWidth));
+
+    const float x0 = area.getX();
+    const float top = area.getY() + 2.0f;
+    const float bottom = area.getBottom() - 2.0f;
+    const float sustainY = bottom - juce::jlimit (0.0f, 1.0f, envSustainLevel) * (bottom - top);
+
+    juce::Path path;
     path.startNewSubPath (x0, bottom);
-    path.lineTo (x1, top);
-    path.lineTo (x2, sustain);
-    path.lineTo (x3, sustain);
-    path.lineTo (x4, bottom);
+    path.lineTo (x0 + attackWidth, top);
+    path.lineTo (x0 + attackWidth + decayWidth, sustainY);
+    path.lineTo (x0 + attackWidth + decayWidth + sustainWidth, sustainY);
+    path.lineTo (x0 + attackWidth + decayWidth + sustainWidth + releaseWidth, bottom);
 
     g.setColour (accent);
-    g.strokePath (path, juce::PathStrokeType (1.5f, juce::PathStrokeType::curved,
+    g.strokePath (path, juce::PathStrokeType (1.5f,
+                                              juce::PathStrokeType::mitered,
                                               juce::PathStrokeType::rounded));
 }
 
@@ -618,7 +814,12 @@ void OledDisplay::paintOutput (juce::Graphics& g, juce::Rectangle<float> area) c
 //==============================================================================
 void OutputMeter::setLevel (float newLevel)
 {
-    level = juce::jlimit (0.0f, 1.0f, newLevel);
+    const float limited = juce::jlimit (0.0f, 1.0f, newLevel);
+
+    if (std::abs (limited - level) <= 0.0f)
+        return;
+
+    level = limited;
     repaint();
 }
 
