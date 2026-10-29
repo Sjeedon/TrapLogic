@@ -24,7 +24,7 @@ MySynthAudioProcessorEditor::MySynthAudioProcessorEditor (MySynthAudioProcessor&
     envDisplay.setCaption ("ENV");
     envDisplay.setSecondaryText ("LIVE");
     modDisplay.setCaption ("LFO");
-    modDisplay.setSecondaryText ("PREVIEW");
+    modDisplay.setSecondaryText ("TRI");
     fxDisplay.setCaption ("FX");
     fxDisplay.setSecondaryText ("PREVIEW");
     outDisplay.setCaption ("OUT");
@@ -67,8 +67,9 @@ MySynthAudioProcessorEditor::MySynthAudioProcessorEditor (MySynthAudioProcessor&
     addAndMakeVisible (outputMeter);
 
     // Preview-only modules: visible but not interactive (QA: no fake functionality).
-    // Cutoff, resonance, and the amplitude envelope are live. The LP/BP/HP selector
-    // stays locked because only the low-pass is implemented.
+    // Cutoff, resonance, the amplitude envelope, and the LFO rate/amount knobs are live.
+    // The LP/BP/HP selector stays locked because only the low-pass is implemented.
+    // Reverb, delay, and master stay locked; those sections are separate work.
     auto lockPreview = [] (juce::Component& c)
     {
         c.setInterceptsMouseClicks (false, false);
@@ -76,8 +77,6 @@ MySynthAudioProcessorEditor::MySynthAudioProcessorEditor (MySynthAudioProcessor&
     };
 
     lockPreview (filterType);
-    lockPreview (lfoRate);
-    lockPreview (lfoAmount);
     lockPreview (reverb);
     lockPreview (delay);
     lockPreview (master);
@@ -85,6 +84,7 @@ MySynthAudioProcessorEditor::MySynthAudioProcessorEditor (MySynthAudioProcessor&
     setupOscillatorAttachments();
     setupFilterAttachments();
     setupEnvelopeAttachments();
+    setupLfoAttachments();
     startTimerHz (30);
 }
 
@@ -100,6 +100,8 @@ MySynthAudioProcessorEditor::~MySynthAudioProcessorEditor()
     decayAttachment.reset();
     sustainAttachment.reset();
     releaseAttachment.reset();
+    lfoRateAttachment.reset();
+    lfoAmountAttachment.reset();
 }
 
 void MySynthAudioProcessorEditor::updateOscDisplay (int waveformIndex)
@@ -325,6 +327,63 @@ void MySynthAudioProcessorEditor::setupEnvelopeAttachments()
     attachKnob (*decayParam, decay, decayAttachment);
     attachKnob (*sustainParam, sustain, sustainAttachment);
     attachKnob (*releaseParam, release, releaseAttachment);
+}
+
+void MySynthAudioProcessorEditor::updateLfoDisplay()
+{
+    modDisplay.setLfoShape ((float) lfoRate.getValue(), (float) lfoAmount.getValue());
+}
+
+void MySynthAudioProcessorEditor::setupLfoAttachments()
+{
+    auto& apvts = audioProcessor.getAPVTS();
+
+    auto* rateParam = dynamic_cast<juce::RangedAudioParameter*> (
+        apvts.getParameter (MySynthAudioProcessor::paramLfoRate));
+    auto* amountParam = dynamic_cast<juce::RangedAudioParameter*> (
+        apvts.getParameter (MySynthAudioProcessor::paramLfoAmount));
+
+    jassert (rateParam != nullptr && amountParam != nullptr);
+
+    if (rateParam == nullptr || amountParam == nullptr)
+        return;
+
+    auto bind = [this] (juce::RangedAudioParameter& parameter,
+                        NeoKnob& knob,
+                        std::unique_ptr<juce::ParameterAttachment>& attachment)
+    {
+        attachment = std::make_unique<juce::ParameterAttachment> (
+            parameter,
+            [this, &knob] (float newValue)
+            {
+                knob.setValue ((double) newValue, false);
+                updateLfoDisplay();
+            },
+            nullptr);
+
+        knob.onDragStart = [&attachment]
+        {
+            if (attachment != nullptr)
+                attachment->beginGesture();
+        };
+
+        knob.onValueChange = [&attachment] (double newValue)
+        {
+            if (attachment != nullptr)
+                attachment->setValueAsPartOfGesture ((float) newValue);
+        };
+
+        knob.onDragEnd = [&attachment]
+        {
+            if (attachment != nullptr)
+                attachment->endGesture();
+        };
+
+        attachment->sendInitialUpdate();
+    };
+
+    bind (*rateParam, lfoRate, lfoRateAttachment);
+    bind (*amountParam, lfoAmount, lfoAmountAttachment);
 }
 
 void MySynthAudioProcessorEditor::timerCallback()

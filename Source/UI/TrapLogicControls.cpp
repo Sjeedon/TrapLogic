@@ -474,6 +474,20 @@ void OledDisplay::setEnvelopeShape (float attackSeconds,
     repaint();
 }
 
+void OledDisplay::setLfoShape (float rateHz, float amount)
+{
+    const float rate = juce::jlimit (0.1f, 20.0f, rateHz);
+    const float depth = juce::jlimit (0.0f, 1.0f, amount);
+
+    if (juce::approximatelyEqual (rate, lfoRateHz)
+        && juce::approximatelyEqual (depth, lfoAmount))
+        return;
+
+    lfoRateHz = rate;
+    lfoAmount = depth;
+    repaint();
+}
+
 float OledDisplay::waveformValue (int index, float phase01)
 {
     switch (index)
@@ -763,13 +777,19 @@ void OledDisplay::paintLfo (juce::Graphics& g, juce::Rectangle<float> area) cons
 {
     juce::Path path;
     const auto midY = area.getCentreY();
-    const auto amp = area.getHeight() * 0.28f;
+    const float rate = juce::jlimit (0.1f, 20.0f, lfoRateHz);
+    const float amount = juce::jlimit (0.0f, 1.0f, lfoAmount);
+    // 2.5 Hz and amount 0.35 are the knob defaults. Those values keep the
+    // original three-cycle trace at 0.28 of the height. Amount 0 is a flat line.
+    const float cycles = 3.0f * (rate / 2.5f);
+    const float amp = juce::jmin (area.getHeight() * 0.45f,
+                                  area.getHeight() * 0.28f * (amount / 0.35f));
 
     for (int i = 0; i <= 64; ++i)
     {
         const float t = (float) i / 64.0f;
         const float x = area.getX() + t * area.getWidth();
-        const float tri = 2.0f * std::abs (2.0f * std::fmod (t * 3.0f, 1.0f) - 1.0f) - 1.0f;
+        const float tri = 2.0f * std::abs (2.0f * std::fmod (t * cycles, 1.0f) - 1.0f) - 1.0f;
         const float y = midY - tri * amp;
         if (i == 0) path.startNewSubPath (x, y);
         else        path.lineTo (x, y);

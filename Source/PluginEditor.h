@@ -23,6 +23,8 @@ private:
     void setupOscillatorAttachments();
     void setupFilterAttachments();
     void setupEnvelopeAttachments();
+    void setupLfoAttachments();
+    void updateLfoDisplay();
     void attachKnob (juce::RangedAudioParameter& parameter,
                      NeoKnob& knob,
                      std::unique_ptr<juce::ParameterAttachment>& attachment);
@@ -92,6 +94,8 @@ private:
     std::unique_ptr<juce::ParameterAttachment> decayAttachment;
     std::unique_ptr<juce::ParameterAttachment> sustainAttachment;
     std::unique_ptr<juce::ParameterAttachment> releaseAttachment;
+    std::unique_ptr<juce::ParameterAttachment> lfoRateAttachment;
+    std::unique_ptr<juce::ParameterAttachment> lfoAmountAttachment;
 
     float displayedMeterLevel = 0.0f;
     // -1 until the timer has copied the host sample rate onto the filter trace.

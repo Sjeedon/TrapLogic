@@ -16,10 +16,13 @@ public:
     static constexpr const char* paramEnvDecay        = "envDecay";
     static constexpr const char* paramEnvSustain      = "envSustain";
     static constexpr const char* paramEnvRelease      = "envRelease";
+    static constexpr const char* paramLfoRate         = "lfoRate";
+    static constexpr const char* paramLfoAmount       = "lfoAmount";
 
-    // stateVersion 1: oscillator. 2: low-pass. 3: amplitude envelope.
-    // Versions 1 and 2 have no A/D/S/R keys; loading them restores the defaults below.
-    static constexpr int stateVersion = 3;
+    // stateVersion 1: oscillator. 2: low-pass. 3: amplitude envelope. 4: LFO.
+    // Versions 1 and 2 have no A/D/S/R keys; loading them restores the envelope defaults.
+    // Versions before 4 have no LFO keys; loading them restores the LFO defaults.
+    static constexpr int stateVersion = 4;
 
     // Logarithmic time range. Normalised 0.5 is the geometric centre, sqrt(min*max) ≈ 70.7 ms.
     static constexpr float envTimeMinSeconds = 0.001f;
@@ -28,6 +31,12 @@ public:
     static constexpr float envDecayDefaultSeconds   = 0.250f;
     static constexpr float envSustainDefault        = 0.700f;
     static constexpr float envReleaseDefaultSeconds = 0.350f;
+
+    // Linear, matching the LFO knobs. Rate is free-running Hz, not tempo synced.
+    static constexpr float lfoRateMinHz = 0.1f;
+    static constexpr float lfoRateMaxHz = 20.0f;
+    static constexpr float lfoRateDefaultHz = 2.5f;
+    static constexpr float lfoAmountDefault = 0.35f;
 
     MySynthAudioProcessor();
     ~MySynthAudioProcessor() override;
@@ -65,6 +74,13 @@ public:
     static float renderOscillatorSample (double phaseRadians,
                                          double phaseIncrementRadians,
                                          int waveformIndex) noexcept;
+
+    // Bipolar triangle, about ±1, matching the LFO display. phase01 wraps.
+    static float renderLfoSample (double phase01) noexcept;
+
+    // Last LFO sample from the most recent processBlock, scaled by amount.
+    // The panel does not label a destination, so the audio path does not read this.
+    float getLfoModulation() const noexcept { return lfoModulation.load (std::memory_order_relaxed); }
 
     juce::AudioProcessorValueTreeState& getAPVTS() noexcept { return apvts; }
 
@@ -121,6 +137,7 @@ private:
     void updateSustainTarget();
     void applyEnvelopeParameters();
     void applyLegacyEnvelopeDefaults();
+    void applyLegacyLfoDefaults();
     void updatePhaseIncrement (float tuneSemitones);
     void updateLowpass (float cutoffHz, float resonance);
     float sanitiseCutoff (float cutoffHz) const noexcept;
@@ -141,6 +158,8 @@ private:
     std::atomic<float>* envDecayParam = nullptr;
     std::atomic<float>* envSustainParam = nullptr;
     std::atomic<float>* envReleaseParam = nullptr;
+    std::atomic<float>* lfoRateParam = nullptr;
+    std::atomic<float>* lfoAmountParam = nullptr;
 
     double currentSampleRate = 44100.0;
     double currentFrequency = 440.0;
@@ -165,6 +184,13 @@ private:
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> sustainSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative> cutoffSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> resonanceSmoothed;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> lfoRateSmoothed;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> lfoAmountSmoothed;
+
+    // Free-running. Note-on does not reset it: the panel has no retrigger control.
+    double lfoPhase = 0.0;
+    float currentLfo = 0.0f;
+    std::atomic<float> lfoModulation { 0.0f };
 
     // Mono TPT low-pass. The oscillator is mono, so one channel is enough;
     // the filtered sample is copied to every output channel.
