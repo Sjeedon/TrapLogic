@@ -16,10 +16,16 @@ public:
     static constexpr const char* paramEnvDecay        = "envDecay";
     static constexpr const char* paramEnvSustain      = "envSustain";
     static constexpr const char* paramEnvRelease      = "envRelease";
+    static constexpr const char* paramLfoRate         = "lfoRate";
+    static constexpr const char* paramLfoAmount       = "lfoAmount";
+    static constexpr const char* paramLfoTarget       = "lfoTarget";
 
     // stateVersion 1: oscillator. 2: low-pass. 3: amplitude envelope.
-    // Versions 1 and 2 have no A/D/S/R keys; loading them restores the defaults below.
-    static constexpr int stateVersion = 3;
+    // 4: LFO rate and amount. 5: LFO destination.
+    // Versions 1 and 2 have no A/D/S/R keys; loading them restores the envelope defaults.
+    // Versions before 4 have no LFO rate/amount keys; loading them restores those defaults.
+    // Versions before 5 have no destination; loading them selects Cutoff.
+    static constexpr int stateVersion = 5;
 
     // Logarithmic time range. Normalised 0.5 is the geometric centre, sqrt(min*max) ≈ 70.7 ms.
     static constexpr float envTimeMinSeconds = 0.001f;
@@ -28,6 +34,23 @@ public:
     static constexpr float envDecayDefaultSeconds   = 0.250f;
     static constexpr float envSustainDefault        = 0.700f;
     static constexpr float envReleaseDefaultSeconds = 0.350f;
+
+    // Linear, matching the LFO knobs. Rate is free-running Hz, not tempo synced.
+    static constexpr float lfoRateMinHz = 0.1f;
+    static constexpr float lfoRateMaxHz = 20.0f;
+    static constexpr float lfoRateDefaultHz = 2.5f;
+    static constexpr float lfoAmountDefault = 0.35f;
+
+    // AudioParameterChoice indexes. Cutoff is the default for old presets.
+    static constexpr int lfoTargetCutoff = 0;
+    static constexpr int lfoTargetPitch = 1;
+    static constexpr int lfoTargetVolume = 2;
+    // Amount 1 and a triangle peak of ±1 reach these depths.
+    // Cutoff moves in octaves around the cutoff knob. Pitch is vibrato.
+    // Volume gain is 1 - amount * (1 - lfo) / 2. Amount 1 swings from 0 to 1
+    // and never exceeds the dry signal.
+    static constexpr float lfoCutoffOctaves = 4.0f;
+    static constexpr float lfoPitchSemitones = 2.0f;
 
     MySynthAudioProcessor();
     ~MySynthAudioProcessor() override;
@@ -65,6 +88,18 @@ public:
     static float renderOscillatorSample (double phaseRadians,
                                          double phaseIncrementRadians,
                                          int waveformIndex) noexcept;
+
+    // Bipolar triangle, about ±1, matching the LFO display. phase01 wraps.
+    static float renderLfoSample (double phase01) noexcept;
+
+    // Last LFO sample from the most recent processBlock, scaled by amount (±amount).
+    float getLfoModulation() const noexcept { return lfoModulation.load (std::memory_order_relaxed); }
+
+    // Cutoff actually handed to the low-pass, after octave modulation and the clamp.
+    float getRenderedCutoffHz() const noexcept { return appliedCutoffHz; }
+
+    // Output tremolo gain from the most recent processBlock. Always >= 0.
+    float getTremoloGain() const noexcept { return tremoloGain.load (std::memory_order_relaxed); }
 
     juce::AudioProcessorValueTreeState& getAPVTS() noexcept { return apvts; }
 
@@ -121,6 +156,9 @@ private:
     void updateSustainTarget();
     void applyEnvelopeParameters();
     void applyLegacyEnvelopeDefaults();
+    void applyLegacyLfoDefaults();
+    void applyLegacyLfoTargetDefault();
+    void updateLfoTargetMix (bool snap) noexcept;
     void updatePhaseIncrement (float tuneSemitones);
     void updateLowpass (float cutoffHz, float resonance);
     float sanitiseCutoff (float cutoffHz) const noexcept;
@@ -141,6 +179,9 @@ private:
     std::atomic<float>* envDecayParam = nullptr;
     std::atomic<float>* envSustainParam = nullptr;
     std::atomic<float>* envReleaseParam = nullptr;
+    std::atomic<float>* lfoRateParam = nullptr;
+    std::atomic<float>* lfoAmountParam = nullptr;
+    std::atomic<float>* lfoTargetParam = nullptr;
 
     double currentSampleRate = 44100.0;
     double currentFrequency = 440.0;
@@ -165,6 +206,20 @@ private:
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> sustainSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative> cutoffSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> resonanceSmoothed;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> lfoRateSmoothed;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> lfoAmountSmoothed;
+    // One-hot mix. A target change ramps over paramSmoothSeconds so the
+    // handoff does not step the cutoff, pitch, or gain.
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> lfoCutoffMix;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> lfoPitchMix;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> lfoVolumeMix;
+
+    // Free-running. Note-on does not reset it: the panel has no retrigger control.
+    double lfoPhase = 0.0;
+    float currentLfo = 0.0f;
+    float currentTremoloGain = 1.0f;
+    std::atomic<float> lfoModulation { 0.0f };
+    std::atomic<float> tremoloGain { 1.0f };
 
     // Mono TPT low-pass. The oscillator is mono, so one channel is enough;
     // the filtered sample is copied to every output channel.

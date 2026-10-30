@@ -127,6 +127,10 @@ public:
                            float sustainLevel,
                            float releaseSeconds);
 
+    // Rate and amount for the existing triangle trace. Message thread only.
+    // Defaults match the LFO knobs, so the first paint is the original trace.
+    void setLfoShape (float rateHz, float amount);
+
 private:
     void paintWaveform (juce::Graphics& g, juce::Rectangle<float> area) const;
     void paintFilter (juce::Graphics& g, juce::Rectangle<float> area) const;
@@ -151,6 +155,8 @@ private:
     float envDecaySeconds = 0.250f;
     float envSustainLevel = 0.700f;
     float envReleaseSeconds = 0.350f;
+    float lfoRateHz = 2.5f;
+    float lfoAmount = 0.35f;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (OledDisplay)
 };
