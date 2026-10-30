@@ -57,6 +57,7 @@ MySynthAudioProcessorEditor::MySynthAudioProcessorEditor (MySynthAudioProcessor&
     addAndMakeVisible (sustain);
     addAndMakeVisible (release);
 
+    addAndMakeVisible (lfoTarget);
     addAndMakeVisible (lfoRate);
     addAndMakeVisible (lfoAmount);
 
@@ -67,7 +68,7 @@ MySynthAudioProcessorEditor::MySynthAudioProcessorEditor (MySynthAudioProcessor&
     addAndMakeVisible (outputMeter);
 
     // Preview-only modules: visible but not interactive (QA: no fake functionality).
-    // Cutoff, resonance, the amplitude envelope, and the LFO rate/amount knobs are live.
+    // Cutoff, resonance, the amplitude envelope, and the LFO controls are live.
     // The LP/BP/HP selector stays locked because only the low-pass is implemented.
     // Reverb, delay, and master stay locked; those sections are separate work.
     auto lockPreview = [] (juce::Component& c)
@@ -100,6 +101,7 @@ MySynthAudioProcessorEditor::~MySynthAudioProcessorEditor()
     decayAttachment.reset();
     sustainAttachment.reset();
     releaseAttachment.reset();
+    lfoTargetAttachment.reset();
     lfoRateAttachment.reset();
     lfoAmountAttachment.reset();
 }
@@ -347,6 +349,30 @@ void MySynthAudioProcessorEditor::setupLfoAttachments()
 
     if (rateParam == nullptr || amountParam == nullptr)
         return;
+
+    auto* targetParam = dynamic_cast<juce::RangedAudioParameter*> (
+        apvts.getParameter (MySynthAudioProcessor::paramLfoTarget));
+
+    jassert (targetParam != nullptr);
+
+    if (targetParam != nullptr)
+    {
+        lfoTargetAttachment = std::make_unique<juce::ParameterAttachment> (
+            *targetParam,
+            [this] (float newValue)
+            {
+                lfoTarget.setSelectedIndex (juce::jlimit (0, 2, (int) std::lround (newValue)), false);
+            },
+            nullptr);
+
+        lfoTarget.onSelectionChanged = [this] (int index)
+        {
+            if (lfoTargetAttachment != nullptr)
+                lfoTargetAttachment->setValueAsCompleteGesture ((float) index);
+        };
+
+        lfoTargetAttachment->sendInitialUpdate();
+    }
 
     auto bind = [this] (juce::RangedAudioParameter& parameter,
                         NeoKnob& knob,
@@ -611,6 +637,8 @@ void MySynthAudioProcessorEditor::resized()
         auto c = contents[3];
         modDisplay.setBounds (c.removeFromTop (86).reduced (1, 0));
         c.removeFromTop (10);
+        lfoTarget.setBounds (c.removeFromTop (30).reduced (1, 0));
+        c.removeFromTop (8);
         layoutPair (c, lfoRate, lfoAmount);
     }
 

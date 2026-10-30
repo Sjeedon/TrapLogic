@@ -26,6 +26,13 @@ namespace
         parameter->setValueNotifyingHost (parameter->convertTo0to1 (realValue));
     }
 
+    // Old checks describe the unmodulated voice. Amount 0 is the closed LFO.
+    void silenceLfo (MySynthAudioProcessor& processor)
+    {
+        setRealValue (processor, MySynthAudioProcessor::paramLfoAmount, 0.0f);
+        setRealValue (processor, MySynthAudioProcessor::paramLfoTarget, 0.0f);
+    }
+
     struct VoiceStats
     {
         float sustainPeak = 0.0f;
@@ -68,6 +75,7 @@ namespace
         setRealValue (processor, MySynthAudioProcessor::paramOscLevel, level);
         setRealValue (processor, MySynthAudioProcessor::paramFilterCutoff, cutoffHz);
         setRealValue (processor, MySynthAudioProcessor::paramFilterResonance, resonance);
+        silenceLfo (processor);
         processor.prepareToPlay (sampleRate, blockSize);
 
         juce::AudioBuffer<float> buffer (2, blockSize);
@@ -107,6 +115,7 @@ namespace
         setRealValue (processor, MySynthAudioProcessor::paramOscLevel, 1.0f);
         setRealValue (processor, MySynthAudioProcessor::paramFilterCutoff, cutoffHz);
         setRealValue (processor, MySynthAudioProcessor::paramFilterResonance, 1.0f);
+        silenceLfo (processor);
         processor.prepareToPlay (sampleRate, blockSize);
 
         juce::AudioBuffer<float> buffer (2, blockSize);
@@ -291,6 +300,7 @@ namespace
         setRealValue (processor, MySynthAudioProcessor::paramOscLevel, 1.0f);
         setRealValue (processor, MySynthAudioProcessor::paramFilterCutoff, 20000.0f);
         setRealValue (processor, MySynthAudioProcessor::paramFilterResonance, 0.0f);
+        silenceLfo (processor);
         processor.prepareToPlay (sampleRate, blockSize);
     }
 
@@ -591,6 +601,7 @@ namespace
         setRealValue (processor, MySynthAudioProcessor::paramEnvDecay, decay);
         setRealValue (processor, MySynthAudioProcessor::paramEnvSustain, sustain);
         setRealValue (processor, MySynthAudioProcessor::paramEnvRelease, release);
+        silenceLfo (processor);
         processor.prepareToPlay (sampleRate, blockSize);
     }
 
@@ -1173,7 +1184,8 @@ namespace
             MySynthAudioProcessor processor;
             const char* ids[] = {
                 MySynthAudioProcessor::paramLfoRate,
-                MySynthAudioProcessor::paramLfoAmount
+                MySynthAudioProcessor::paramLfoAmount,
+                MySynthAudioProcessor::paramLfoTarget
             };
 
             for (const char* id : ids)
@@ -1238,6 +1250,21 @@ namespace
                 expect (rate->getText (rate->getValue(), 0) == "0.1", "slow rate text");
                 setRealValue (processor, MySynthAudioProcessor::paramLfoAmount, 0.0f);
                 expect (amount->getText (amount->getValue(), 0) == "0.00", "zero amount text");
+
+                auto* target = dynamic_cast<juce::RangedAudioParameter*> (
+                    processor.getAPVTS().getParameter (MySynthAudioProcessor::paramLfoTarget));
+                expect (target != nullptr, "missing lfo target");
+
+                if (target != nullptr)
+                {
+                    setRealValue (processor, MySynthAudioProcessor::paramLfoTarget, 0.0f);
+                    expect (target->getText (target->getValue(), 0) == "Cutoff", "cutoff target text");
+                    setRealValue (processor, MySynthAudioProcessor::paramLfoTarget, 1.0f);
+                    expect (target->getText (target->getValue(), 0) == "Pitch", "pitch target text");
+                    setRealValue (processor, MySynthAudioProcessor::paramLfoTarget, 2.0f);
+                    expect (target->getText (target->getValue(), 0) == "Volume", "volume target text");
+                    expect (target->isAutomatable(), "target not automatable");
+                }
             }
         }
 
@@ -1387,101 +1414,404 @@ namespace
             expect (maxStep < 0.02f, "amount ramp stepped");
         }
 
-        std::cout << "\nlfo audio (no labelled destination)\n";
-        std::cout << "audio amount maxDiff channelMismatch\n";
-
-        auto renderHeld = [&] (float amount, float rate, bool automate)
-        {
-            MySynthAudioProcessor processor;
-            processor.setRateAndBufferSizeDetails (sampleRate, blockSize);
-            setRealValue (processor, MySynthAudioProcessor::paramOscWaveform, 1.0f);
-            setRealValue (processor, MySynthAudioProcessor::paramOscLevel, 1.0f);
-            setRealValue (processor, MySynthAudioProcessor::paramFilterCutoff, 1200.0f);
-            setRealValue (processor, MySynthAudioProcessor::paramFilterResonance, 0.85f);
-            setRealValue (processor, MySynthAudioProcessor::paramEnvAttack, 0.005f);
-            setRealValue (processor, MySynthAudioProcessor::paramEnvDecay, 0.05f);
-            setRealValue (processor, MySynthAudioProcessor::paramEnvSustain, 1.0f);
-            setRealValue (processor, MySynthAudioProcessor::paramEnvRelease, 0.2f);
-            setRealValue (processor, MySynthAudioProcessor::paramLfoRate, rate);
-            setRealValue (processor, MySynthAudioProcessor::paramLfoAmount, amount);
-            processor.prepareToPlay (sampleRate, blockSize);
-
-            juce::AudioBuffer<float> buffer (2, blockSize);
-            juce::MidiBuffer midi;
-            midi.addEvent (juce::MidiMessage::noteOn (1, 48, 1.0f), 0);
-            std::vector<float> samples;
-            constexpr int blocks = (int) (sampleRate * 0.5 / blockSize);
-            samples.reserve ((size_t) blocks * (size_t) blockSize);
-            int channelMismatch = 0;
-
-            for (int b = 0; b < blocks; ++b)
-            {
-                if (automate && b % 3 == 0)
-                {
-                    setRealValue (processor, MySynthAudioProcessor::paramLfoAmount, (b % 2) == 0 ? 1.0f : 0.0f);
-                    setRealValue (processor, MySynthAudioProcessor::paramLfoRate, (b % 2) == 0 ? 18.0f : 0.2f);
-                }
-
-                processor.processBlock (buffer, midi);
-                midi.clear();
-
-                for (int i = 0; i < blockSize; ++i)
-                {
-                    const float left = buffer.getSample (0, i);
-                    const float right = buffer.getSample (1, i);
-
-                    if (std::abs (left - right) > 0.0f)
-                        ++channelMismatch;
-
-                    samples.push_back (left);
-                }
-            }
-
-            samples.push_back ((float) channelMismatch);
-            return samples;
-        };
-
-        const auto silent = renderHeld (0.0f, 2.5f, false);
-        const auto defaults = renderHeld (MySynthAudioProcessor::lfoAmountDefault,
-                                          MySynthAudioProcessor::lfoRateDefaultHz,
-                                          false);
-        const auto deep = renderHeld (1.0f, 7.0f, false);
-        const auto moving = renderHeld (0.0f, 2.5f, true);
+        const float clampHigh = juce::jmax (21.0f, (float) (sampleRate * 0.49f));
+        const float clampLow = 20.0f;
 
         auto diffOf = [] (const std::vector<float>& a, const std::vector<float>& b)
         {
             float diff = 0.0f;
             const size_t n = std::min (a.size(), b.size());
 
-            for (size_t i = 0; i + 1 < n; ++i)
+            for (size_t i = 0; i < n; ++i)
                 diff = std::max (diff, std::abs (a[i] - b[i]));
 
             return diff;
         };
 
-        const float diffDefault = diffOf (silent, defaults);
-        const float diffDeep = diffOf (silent, deep);
-        const float diffMoving = diffOf (silent, moving);
-        const int mismatch = (int) silent.back() + (int) defaults.back()
-                           + (int) deep.back() + (int) moving.back();
+        auto holdNote = [&] (int target, float amount, float rate, float cutoff, float resonance,
+                             int midiNote, int waveform, int totalSamples, int block)
+        {
+            MySynthAudioProcessor processor;
+            processor.setRateAndBufferSizeDetails (sampleRate, block);
+            setRealValue (processor, MySynthAudioProcessor::paramOscWaveform, (float) waveform);
+            setRealValue (processor, MySynthAudioProcessor::paramOscTune, 0.0f);
+            setRealValue (processor, MySynthAudioProcessor::paramOscLevel, 1.0f);
+            setRealValue (processor, MySynthAudioProcessor::paramFilterCutoff, cutoff);
+            setRealValue (processor, MySynthAudioProcessor::paramFilterResonance, resonance);
+            setRealValue (processor, MySynthAudioProcessor::paramEnvAttack, 0.005f);
+            setRealValue (processor, MySynthAudioProcessor::paramEnvDecay, 0.05f);
+            setRealValue (processor, MySynthAudioProcessor::paramEnvSustain, 1.0f);
+            setRealValue (processor, MySynthAudioProcessor::paramEnvRelease, 0.2f);
+            setRealValue (processor, MySynthAudioProcessor::paramLfoRate, rate);
+            setRealValue (processor, MySynthAudioProcessor::paramLfoAmount, amount);
+            setRealValue (processor, MySynthAudioProcessor::paramLfoTarget, (float) target);
+            processor.prepareToPlay (sampleRate, block);
 
-        std::cout << "audio default " << diffDefault << ' ' << (int) defaults.back() << '\n';
-        std::cout << "audio full " << diffDeep << ' ' << (int) deep.back() << '\n';
-        std::cout << "audio automated " << diffMoving << ' ' << (int) moving.back() << '\n';
-        std::cout << "destination none\n";
+            juce::AudioBuffer<float> buffer (2, block);
+            juce::MidiBuffer midi;
+            midi.addEvent (juce::MidiMessage::noteOn (1, midiNote, 1.0f), 0);
+            std::vector<float> samples;
+            samples.reserve ((size_t) totalSamples);
+            float minCutoff = 1.0e9f;
+            float maxCutoff = 0.0f;
+            float minGain = 1.0e9f;
+            float maxGain = 0.0f;
+            bool finite = true;
+            int rendered = 0;
 
-        expect (std::abs (diffDefault) <= 0.0f, "default amount changed the audio");
-        expect (std::abs (diffDeep) <= 0.0f, "full amount changed the audio");
-        expect (std::abs (diffMoving) <= 0.0f, "automated LFO changed the audio");
-        expect (mismatch == 0, "LFO made the channels differ");
-        expect (! silent.empty() && std::abs (silent[silent.size() / 2]) > 0.01f, "held note was silent");
+            while (rendered < totalSamples)
+            {
+                processor.processBlock (buffer, midi);
+                midi.clear();
+
+                const int count = std::min (block, totalSamples - rendered);
+                const float cutoffNow = processor.getRenderedCutoffHz();
+                const float gainNow = processor.getTremoloGain();
+                minCutoff = std::min (minCutoff, cutoffNow);
+                maxCutoff = std::max (maxCutoff, cutoffNow);
+                minGain = std::min (minGain, gainNow);
+                maxGain = std::max (maxGain, gainNow);
+
+                for (int i = 0; i < count; ++i)
+                {
+                    const float left = buffer.getSample (0, i);
+                    const float right = buffer.getSample (1, i);
+
+                    if (! std::isfinite (left) || std::abs (left - right) > 0.0f)
+                        finite = false;
+
+                    samples.push_back (left);
+                }
+
+                rendered += block;
+            }
+
+            struct Held
+            {
+                std::vector<float> samples;
+                float minCutoff = 0.0f;
+                float maxCutoff = 0.0f;
+                float minGain = 0.0f;
+                float maxGain = 0.0f;
+                bool finite = false;
+            };
+
+            return Held { std::move (samples), minCutoff, maxCutoff, minGain, maxGain, finite };
+        };
+
+        std::cout << "\nlfo amount 0 (bit-identical across targets)\n";
+        std::cout << "amount0 pair maxDiff\n";
+
+        {
+            constexpr int samples = (int) (sampleRate * 0.25);
+            const auto cutoff = holdNote (MySynthAudioProcessor::lfoTargetCutoff, 0.0f, 6.0f,
+                                          1500.0f, 0.7f, 48, 1, samples, blockSize);
+            const auto pitch = holdNote (MySynthAudioProcessor::lfoTargetPitch, 0.0f, 6.0f,
+                                         1500.0f, 0.7f, 48, 1, samples, blockSize);
+            const auto volume = holdNote (MySynthAudioProcessor::lfoTargetVolume, 0.0f, 6.0f,
+                                          1500.0f, 0.7f, 48, 1, samples, blockSize);
+            const float diffPitch = diffOf (cutoff.samples, pitch.samples);
+            const float diffVolume = diffOf (cutoff.samples, volume.samples);
+
+            std::cout << "amount0 pitch " << diffPitch << '\n';
+            std::cout << "amount0 volume " << diffVolume << '\n';
+
+            expect (cutoff.finite && pitch.finite && volume.finite, "amount 0 produced a non-finite sample");
+            expect (std::abs (diffPitch) <= 0.0f, "amount 0 pitch was not bit-identical");
+            expect (std::abs (diffVolume) <= 0.0f, "amount 0 volume was not bit-identical");
+            expect (! cutoff.samples.empty()
+                        && std::abs (cutoff.samples[cutoff.samples.size() / 2]) > 0.01f,
+                    "amount 0 note was silent");
+        }
+
+        std::cout << "\nlfo cutoff\n";
+        std::cout << "cutoff knob resonance minHz maxHz clampLow clampHigh peak\n";
+
+        auto sweepCutoff = [&] (float knob)
+        {
+            constexpr float rate = 2.0f;
+            const int period = (int) std::llround (sampleRate / rate) + 8;
+            return holdNote (MySynthAudioProcessor::lfoTargetCutoff, 1.0f, rate,
+                             knob, 1.0f, 69, 0, period, 1);
+        };
+
+        {
+            const auto sweep = sweepCutoff (1000.0f);
+            const float expectedMax = 1000.0f * std::exp2 (MySynthAudioProcessor::lfoCutoffOctaves);
+            const float expectedMin = 1000.0f * std::exp2 (-MySynthAudioProcessor::lfoCutoffOctaves);
+            float audioPeak = 0.0f;
+
+            for (float sample : sweep.samples)
+                audioPeak = std::max (audioPeak, std::abs (sample));
+
+            std::cout << "cutoff 1000 1 " << sweep.minCutoff
+                      << ' ' << sweep.maxCutoff
+                      << ' ' << clampLow
+                      << ' ' << clampHigh
+                      << ' ' << audioPeak
+                      << '\n';
+
+            expect (sweep.finite, "cutoff sweep was not finite");
+            expect (sweep.minCutoff + 1.0e-3f >= clampLow, "cutoff fell below 20 Hz");
+            expect (sweep.maxCutoff <= clampHigh + 1.0e-3f, "cutoff rose above 0.49*fs");
+            expect (std::abs (sweep.maxCutoff - expectedMax) / expectedMax < 0.02f, "cutoff did not reach +octaves");
+            expect (std::abs (sweep.minCutoff - expectedMin) / expectedMin < 0.02f, "cutoff did not reach -octaves");
+            expect (audioPeak < 2.0f, "cutoff sweep at full resonance was unstable");
+        }
+
+        {
+            const auto high = sweepCutoff (18000.0f);
+            const auto low = sweepCutoff (30.0f);
+
+            std::cout << "cutoff 18000 1 " << high.minCutoff
+                      << ' ' << high.maxCutoff
+                      << ' ' << clampLow
+                      << ' ' << clampHigh
+                      << " clamp\n";
+            std::cout << "cutoff 30 1 " << low.minCutoff
+                      << ' ' << low.maxCutoff
+                      << ' ' << clampLow
+                      << ' ' << clampHigh
+                      << " clamp\n";
+
+            expect (high.finite && low.finite, "clamped cutoff sweep was not finite");
+            expect (std::abs (high.maxCutoff - clampHigh) < 0.05f, "high cutoff was not clamped");
+            expect (high.minCutoff + 1.0e-3f >= clampLow, "high sweep fell through the floor");
+            expect (std::abs (low.minCutoff - clampLow) < 0.05f, "low cutoff was not clamped");
+            expect (low.maxCutoff <= clampHigh + 1.0e-3f, "low sweep exceeded the ceiling");
+        }
+
+        std::cout << "\nlfo pitch\n";
+        std::cout << "pitch measuredSemitones expectedSemitones\n";
+
+        auto measureHz = [] (const std::vector<float>& samples, int start, int end)
+        {
+            double last = -1.0;
+            double sum = 0.0;
+            int periods = 0;
+
+            for (int i = start + 1; i < end; ++i)
+            {
+                const float previous = samples[(size_t) (i - 1)];
+                const float sample = samples[(size_t) i];
+
+                if (previous <= 0.0f && sample > 0.0f)
+                {
+                    const float delta = sample - previous;
+                    const double frac = std::abs (delta) > 0.0f ? (double) (-previous / delta) : 0.0;
+                    const double cross = (double) (i - 1) + frac;
+
+                    if (last >= 0.0)
+                    {
+                        sum += cross - last;
+                        ++periods;
+                    }
+
+                    last = cross;
+                }
+            }
+
+            return periods > 0 ? sampleRate / (sum / (double) periods) : 0.0;
+        };
+
+        {
+            constexpr int start = 4000;
+            constexpr int end = 12000;
+            constexpr float rate = 0.1f;
+            constexpr int midiNote = 69;
+            const auto pitched = holdNote (MySynthAudioProcessor::lfoTargetPitch, 1.0f, rate,
+                                           20000.0f, 0.0f, midiNote, 0, end, blockSize);
+            const double noteHz = juce::MidiMessage::getMidiNoteInHertz (midiNote);
+            const double measuredHz = measureHz (pitched.samples, start, end);
+            const double measuredSemis = measuredHz > 0.0 ? 12.0 * std::log2 (measuredHz / noteHz) : -100.0;
+
+            double expectedSum = 0.0;
+            const double increment = (double) rate / sampleRate;
+
+            for (int i = start; i < end; ++i)
+            {
+                const double phase = (double) i * increment;
+                expectedSum += (double) MySynthAudioProcessor::renderLfoSample (phase)
+                             * (double) MySynthAudioProcessor::lfoPitchSemitones;
+            }
+
+            const double expectedSemis = expectedSum / (double) (end - start);
+
+            std::cout << "pitch " << measuredSemis << ' ' << expectedSemis << '\n';
+
+            expect (pitched.finite, "pitch render was not finite");
+            expect (std::abs (measuredSemis - expectedSemis) < 0.15, "pitch semitones");
+            expect (measuredSemis > 1.0, "pitch did not move up at the triangle peak");
+        }
+
+        std::cout << "\nlfo volume\n";
+        std::cout << "volume minGain maxGain ratioMin ratioMax\n";
+
+        {
+            constexpr int total = (int) (sampleRate * 0.5);
+            const auto dry = holdNote (MySynthAudioProcessor::lfoTargetVolume, 0.0f, 4.0f,
+                                       20000.0f, 0.0f, 69, 0, total, 1);
+            const auto wet = holdNote (MySynthAudioProcessor::lfoTargetVolume, 1.0f, 4.0f,
+                                       20000.0f, 0.0f, 69, 0, total, 1);
+            float ratioMin = 1.0e9f;
+            float ratioMax = -1.0e9f;
+            int used = 0;
+
+            for (int i = 2000; i < total; ++i)
+            {
+                const float base = dry.samples[(size_t) i];
+
+                if (std::abs (base) < 0.02f)
+                    continue;
+
+                const float ratio = wet.samples[(size_t) i] / base;
+                ratioMin = std::min (ratioMin, ratio);
+                ratioMax = std::max (ratioMax, ratio);
+                ++used;
+                expect (ratio >= -1.0e-4f, "volume ratio went negative");
+            }
+
+            std::cout << "volume " << wet.minGain
+                      << ' ' << wet.maxGain
+                      << ' ' << ratioMin
+                      << ' ' << ratioMax
+                      << '\n';
+
+            expect (wet.finite && dry.finite, "volume render was not finite");
+            expect (wet.minGain >= -1.0e-6f, "tremolo gain went negative");
+            expect (used > 100, "volume comparison had no loud samples");
+            expect (ratioMax - ratioMin > 0.5f, "volume output did not change");
+            expect (ratioMin < 0.35f, "volume did not duck");
+            expect (ratioMax > 1.4f, "volume did not rise");
+            expect (ratioMax < 2.05f, "volume gain exceeded 1 + amount");
+        }
+
+        std::cout << "\nlfo target switch\n";
+        std::cout << "switch worstStep limit\n";
+
+        {
+            constexpr float stepLimit = 0.05f;
+            constexpr int block = 128;
+            MySynthAudioProcessor processor;
+            processor.setRateAndBufferSizeDetails (sampleRate, block);
+            setRealValue (processor, MySynthAudioProcessor::paramOscWaveform, 0.0f);
+            setRealValue (processor, MySynthAudioProcessor::paramOscLevel, 1.0f);
+            setRealValue (processor, MySynthAudioProcessor::paramFilterCutoff, 20000.0f);
+            setRealValue (processor, MySynthAudioProcessor::paramFilterResonance, 0.0f);
+            setRealValue (processor, MySynthAudioProcessor::paramEnvAttack, 0.005f);
+            setRealValue (processor, MySynthAudioProcessor::paramEnvDecay, 0.02f);
+            setRealValue (processor, MySynthAudioProcessor::paramEnvSustain, 1.0f);
+            setRealValue (processor, MySynthAudioProcessor::paramEnvRelease, 0.2f);
+            setRealValue (processor, MySynthAudioProcessor::paramLfoRate, 5.0f);
+            setRealValue (processor, MySynthAudioProcessor::paramLfoAmount, 1.0f);
+            setRealValue (processor, MySynthAudioProcessor::paramLfoTarget,
+                          (float) MySynthAudioProcessor::lfoTargetCutoff);
+            processor.prepareToPlay (sampleRate, block);
+
+            juce::AudioBuffer<float> buffer (2, block);
+            juce::MidiBuffer midi;
+            midi.addEvent (juce::MidiMessage::noteOn (1, 60, 1.0f), 0);
+            float previous = 0.0f;
+            float worst = 0.0f;
+            bool primed = false;
+            const int settleBlocks = (int) std::ceil (sampleRate * 0.20 / block);
+            const int holdBlocks = (int) std::ceil (sampleRate * 0.06 / block);
+            const int sequence[] = {
+                MySynthAudioProcessor::lfoTargetPitch,
+                MySynthAudioProcessor::lfoTargetVolume,
+                MySynthAudioProcessor::lfoTargetCutoff,
+                MySynthAudioProcessor::lfoTargetPitch
+            };
+
+            auto take = [&] (int blocks)
+            {
+                for (int b = 0; b < blocks; ++b)
+                {
+                    processor.processBlock (buffer, midi);
+                    midi.clear();
+
+                    for (int i = 0; i < block; ++i)
+                    {
+                        const float sample = buffer.getSample (0, i);
+
+                        if (primed)
+                            worst = std::max (worst, std::abs (sample - previous));
+
+                        previous = sample;
+                        primed = true;
+                    }
+                }
+            };
+
+            take (settleBlocks);
+
+            for (int target : sequence)
+            {
+                setRealValue (processor, MySynthAudioProcessor::paramLfoTarget, (float) target);
+                take (holdBlocks);
+            }
+
+            const float settledCutoff = processor.getRenderedCutoffHz();
+
+            std::cout << "switch " << worst << ' ' << stepLimit << '\n';
+            std::cout << "switch settledCutoff " << settledCutoff << '\n';
+
+            expect (std::isfinite (worst), "switch step was not finite");
+            expect (worst < stepLimit, "target switch clicked");
+            expect (std::abs (settledCutoff - 20000.0f) < 50.0f, "cutoff did not return after leaving that target");
+        }
+
+        std::cout << "\nlfo live rate\n";
+        std::cout << "rate crossings seconds\n";
+
+        {
+            constexpr int block = 128;
+            MySynthAudioProcessor processor;
+            processor.setRateAndBufferSizeDetails (sampleRate, block);
+            setRealValue (processor, MySynthAudioProcessor::paramLfoRate, 2.0f);
+            setRealValue (processor, MySynthAudioProcessor::paramLfoAmount, 1.0f);
+            processor.prepareToPlay (sampleRate, block);
+
+            juce::AudioBuffer<float> buffer (2, block);
+            juce::MidiBuffer midi;
+            const int skip = (int) std::ceil (sampleRate * 0.05 / block);
+
+            for (int i = 0; i < skip; ++i)
+                processor.processBlock (buffer, midi);
+
+            setRealValue (processor, MySynthAudioProcessor::paramLfoRate, 10.0f);
+
+            for (int i = 0; i < skip; ++i)
+                processor.processBlock (buffer, midi);
+
+            const int countBlocks = (int) std::ceil (sampleRate * 0.50 / block);
+            float previous = processor.getLfoModulation();
+            int crossings = 0;
+
+            for (int i = 0; i < countBlocks; ++i)
+            {
+                processor.processBlock (buffer, midi);
+                const float value = processor.getLfoModulation();
+
+                if (previous <= 0.0f && value > 0.0f)
+                    ++crossings;
+
+                previous = value;
+            }
+
+            const double seconds = (double) countBlocks * (double) block / sampleRate;
+            std::cout << "rate " << crossings << ' ' << seconds << '\n';
+            expect (crossings >= 4 && crossings <= 6, "automated rate was not about 10 Hz");
+        }
 
         std::cout << "\nlfo presets\n";
-        std::cout << "preset version rate amount cutoff\n";
+        std::cout << "preset version rate amount target cutoff\n";
 
         MySynthAudioProcessor source;
         setRealValue (source, MySynthAudioProcessor::paramLfoRate, 8.5f);
         setRealValue (source, MySynthAudioProcessor::paramLfoAmount, 0.80f);
+        setRealValue (source, MySynthAudioProcessor::paramLfoTarget,
+                      (float) MySynthAudioProcessor::lfoTargetPitch);
         setRealValue (source, MySynthAudioProcessor::paramFilterCutoff, 1600.0f);
 
         {
@@ -1490,59 +1820,91 @@ namespace
             MySynthAudioProcessor restored;
             setRealValue (restored, MySynthAudioProcessor::paramLfoRate, 1.0f);
             setRealValue (restored, MySynthAudioProcessor::paramLfoAmount, 0.10f);
+            setRealValue (restored, MySynthAudioProcessor::paramLfoTarget,
+                          (float) MySynthAudioProcessor::lfoTargetVolume);
             restored.setStateInformation (saved.getData(), (int) saved.getSize());
 
             const float rate = rawParam (restored, MySynthAudioProcessor::paramLfoRate);
             const float amount = rawParam (restored, MySynthAudioProcessor::paramLfoAmount);
+            const float target = rawParam (restored, MySynthAudioProcessor::paramLfoTarget);
             const float cutoff = rawParam (restored, MySynthAudioProcessor::paramFilterCutoff);
-            std::cout << "preset 4 " << rate << ' ' << amount << ' ' << cutoff << '\n';
+            std::cout << "preset 5 " << rate << ' ' << amount << ' ' << target << ' ' << cutoff << '\n';
 
-            expect (nearValue (rate, 8.5f), "v4 rate was not restored");
-            expect (nearValue (amount, 0.80f), "v4 amount was not restored");
-            expect (nearValue (cutoff, 1600.0f), "v4 cutoff was not restored");
+            expect (nearValue (rate, 8.5f), "v5 rate was not restored");
+            expect (nearValue (amount, 0.80f), "v5 amount was not restored");
+            expect (nearValue (target, (float) MySynthAudioProcessor::lfoTargetPitch), "v5 target was not restored");
+            expect (nearValue (cutoff, 1600.0f), "v5 cutoff was not restored");
             expect ((int) restored.getAPVTS().state.getProperty ("stateVersion")
                         == MySynthAudioProcessor::stateVersion,
-                    "v4 stateVersion");
+                    "v5 stateVersion");
         }
 
+        auto loadVersion = [&] (int version, bool stripAllLfoKeys)
         {
             auto xml = source.getAPVTS().copyState().createXml();
             expect (xml != nullptr, "lfo state xml missing");
 
-            if (xml != nullptr)
+            if (xml == nullptr)
+                return;
+
+            for (int i = xml->getNumChildElements(); --i >= 0;)
             {
-                for (int i = xml->getNumChildElements(); --i >= 0;)
-                {
-                    auto* child = xml->getChildElement (i);
+                auto* child = xml->getChildElement (i);
 
-                    if (child != nullptr && child->getStringAttribute ("id").startsWith ("lfo"))
-                        xml->removeChildElement (child, true);
-                }
+                if (child == nullptr)
+                    continue;
 
-                xml->setAttribute ("stateVersion", 3);
+                const auto id = child->getStringAttribute ("id");
+                const bool drop = stripAllLfoKeys ? id.startsWith ("lfo") : id == "lfoTarget";
 
-                juce::MemoryBlock legacy;
-                StateWriter {}.write (*xml, legacy);
+                if (drop)
+                    xml->removeChildElement (child, true);
+            }
 
-                MySynthAudioProcessor oldPreset;
-                setRealValue (oldPreset, MySynthAudioProcessor::paramLfoRate, 12.0f);
-                setRealValue (oldPreset, MySynthAudioProcessor::paramLfoAmount, 0.90f);
-                setRealValue (oldPreset, MySynthAudioProcessor::paramFilterCutoff, 400.0f);
-                oldPreset.setStateInformation (legacy.getData(), (int) legacy.getSize());
+            xml->setAttribute ("stateVersion", version);
 
-                const float rate = rawParam (oldPreset, MySynthAudioProcessor::paramLfoRate);
-                const float amount = rawParam (oldPreset, MySynthAudioProcessor::paramLfoAmount);
-                const float cutoff = rawParam (oldPreset, MySynthAudioProcessor::paramFilterCutoff);
-                std::cout << "preset 3 " << rate << ' ' << amount << ' ' << cutoff << '\n';
+            juce::MemoryBlock legacy;
+            StateWriter {}.write (*xml, legacy);
 
+            MySynthAudioProcessor oldPreset;
+            setRealValue (oldPreset, MySynthAudioProcessor::paramLfoRate, 12.0f);
+            setRealValue (oldPreset, MySynthAudioProcessor::paramLfoAmount, 0.90f);
+            setRealValue (oldPreset, MySynthAudioProcessor::paramLfoTarget,
+                          (float) MySynthAudioProcessor::lfoTargetVolume);
+            setRealValue (oldPreset, MySynthAudioProcessor::paramFilterCutoff, 400.0f);
+            oldPreset.setStateInformation (legacy.getData(), (int) legacy.getSize());
+
+            const float rate = rawParam (oldPreset, MySynthAudioProcessor::paramLfoRate);
+            const float amount = rawParam (oldPreset, MySynthAudioProcessor::paramLfoAmount);
+            const float target = rawParam (oldPreset, MySynthAudioProcessor::paramLfoTarget);
+            const float cutoff = rawParam (oldPreset, MySynthAudioProcessor::paramFilterCutoff);
+            std::cout << "preset " << version
+                      << ' ' << rate
+                      << ' ' << amount
+                      << ' ' << target
+                      << ' ' << cutoff
+                      << '\n';
+
+            expect (nearValue (target, (float) MySynthAudioProcessor::lfoTargetCutoff), "legacy target was not Cutoff");
+            expect (nearValue (cutoff, 1600.0f), "legacy preset changed cutoff");
+            expect ((int) oldPreset.getAPVTS().state.getProperty ("stateVersion")
+                        == MySynthAudioProcessor::stateVersion,
+                    "legacy stateVersion was not migrated");
+
+            if (stripAllLfoKeys)
+            {
                 expect (nearValue (rate, MySynthAudioProcessor::lfoRateDefaultHz), "legacy rate default");
                 expect (nearValue (amount, MySynthAudioProcessor::lfoAmountDefault), "legacy amount default");
-                expect (nearValue (cutoff, 1600.0f), "legacy preset changed cutoff");
-                expect ((int) oldPreset.getAPVTS().state.getProperty ("stateVersion")
-                            == MySynthAudioProcessor::stateVersion,
-                        "legacy stateVersion was not migrated");
             }
-        }
+            else
+            {
+                expect (nearValue (rate, 8.5f), "v4 rate was reset");
+                expect (nearValue (amount, 0.80f), "v4 amount was reset");
+            }
+        };
+
+        loadVersion (4, false);
+        loadVersion (3, true);
 
         return failed;
     }

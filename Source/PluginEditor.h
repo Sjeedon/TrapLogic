@@ -75,6 +75,7 @@ private:
                       NeoKnob::SizeHint::Secondary, NeoKnob::Mapping::Logarithmic,
                       NeoKnob::Readout::EnvelopeSeconds };
 
+    NeoSelector lfoTarget { { "Cutoff", "Pitch", "Volume" }, TrapLogicColours::accent(), 0 };
     NeoKnob lfoRate   { "Rate",   TrapLogicColours::accent(), 0.1, 20.0, 2.5, " Hz" };
     NeoKnob lfoAmount { "Amount", TrapLogicColours::accent(), 0.0, 1.0, 0.35 };
 
@@ -94,6 +95,7 @@ private:
     std::unique_ptr<juce::ParameterAttachment> decayAttachment;
     std::unique_ptr<juce::ParameterAttachment> sustainAttachment;
     std::unique_ptr<juce::ParameterAttachment> releaseAttachment;
+    std::unique_ptr<juce::ParameterAttachment> lfoTargetAttachment;
     std::unique_ptr<juce::ParameterAttachment> lfoRateAttachment;
     std::unique_ptr<juce::ParameterAttachment> lfoAmountAttachment;
 

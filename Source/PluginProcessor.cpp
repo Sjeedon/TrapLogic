@@ -44,6 +44,7 @@ MySynthAudioProcessor::MySynthAudioProcessor()
     envReleaseParam      = apvts.getRawParameterValue (paramEnvRelease);
     lfoRateParam         = apvts.getRawParameterValue (paramLfoRate);
     lfoAmountParam       = apvts.getRawParameterValue (paramLfoAmount);
+    lfoTargetParam       = apvts.getRawParameterValue (paramLfoTarget);
 
     apvts.state.setProperty ("stateVersion", stateVersion, nullptr);
 }
@@ -397,6 +398,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout MySynthAudioProcessor::creat
         lfoAmountDefault,
         amountAttributes));
 
+    params.push_back (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { paramLfoTarget, 1 },
+        "LFO Target",
+        juce::StringArray { "Cutoff", "Pitch", "Volume" },
+        lfoTargetCutoff));
+
     return { params.begin(), params.end() };
 }
 
@@ -463,6 +470,9 @@ void MySynthAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBloc
     resonanceSmoothed.reset (currentSampleRate, (double) paramSmoothSeconds);
     lfoRateSmoothed.reset (currentSampleRate, (double) paramSmoothSeconds);
     lfoAmountSmoothed.reset (currentSampleRate, (double) paramSmoothSeconds);
+    lfoCutoffMix.reset (currentSampleRate, (double) paramSmoothSeconds);
+    lfoPitchMix.reset (currentSampleRate, (double) paramSmoothSeconds);
+    lfoVolumeMix.reset (currentSampleRate, (double) paramSmoothSeconds);
 
     const float level = oscLevelParam != nullptr ? oscLevelParam->load() : 0.75f;
     const float tune = oscTuneParam != nullptr ? oscTuneParam->load() : 0.0f;
@@ -479,6 +489,7 @@ void MySynthAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBloc
     resonanceSmoothed.setCurrentAndTargetValue (resonance);
     lfoRateSmoothed.setCurrentAndTargetValue (juce::jlimit (lfoRateMinHz, lfoRateMaxHz, lfoRate));
     lfoAmountSmoothed.setCurrentAndTargetValue (juce::jlimit (0.0f, 1.0f, lfoAmount));
+    updateLfoTargetMix (true);
 
     amplitudeEnvelope.setSampleRate (currentSampleRate);
     amplitudeEnvelope.reset();
@@ -521,7 +532,9 @@ void MySynthAudioProcessor::reset()
     clearOutputPeak = false;
     lfoPhase = 0.0;
     currentLfo = 0.0f;
+    currentTremoloGain = 1.0f;
     lfoModulation.store (0.0f, std::memory_order_relaxed);
+    tremoloGain.store (1.0f, std::memory_order_relaxed);
     lowpassFilter.reset();
     outputPeak.store (0.0f, std::memory_order_relaxed);
 }
@@ -783,6 +796,34 @@ void MySynthAudioProcessor::applyLegacyLfoDefaults()
             parameter->setValueNotifyingHost (parameter->getDefaultValue());
 }
 
+void MySynthAudioProcessor::applyLegacyLfoTargetDefault()
+{
+    if (auto* parameter = apvts.getParameter (paramLfoTarget))
+        parameter->setValueNotifyingHost (parameter->getDefaultValue());
+}
+
+void MySynthAudioProcessor::updateLfoTargetMix (bool snap) noexcept
+{
+    const int target = juce::jlimit (
+        0, 2, (int) std::lround (lfoTargetParam != nullptr ? lfoTargetParam->load() : 0.0f));
+
+    const float cutoff = target == lfoTargetCutoff ? 1.0f : 0.0f;
+    const float pitch = target == lfoTargetPitch ? 1.0f : 0.0f;
+    const float volume = target == lfoTargetVolume ? 1.0f : 0.0f;
+
+    if (snap)
+    {
+        lfoCutoffMix.setCurrentAndTargetValue (cutoff);
+        lfoPitchMix.setCurrentAndTargetValue (pitch);
+        lfoVolumeMix.setCurrentAndTargetValue (volume);
+        return;
+    }
+
+    lfoCutoffMix.setTargetValue (cutoff);
+    lfoPitchMix.setTargetValue (pitch);
+    lfoVolumeMix.setTargetValue (volume);
+}
+
 void MySynthAudioProcessor::refreshVoiceFromStack (bool triggerAttack)
 {
     if (heldNoteCount <= 0)
@@ -854,19 +895,17 @@ void MySynthAudioProcessor::renderSamples (juce::AudioBuffer<float>& buffer, int
     for (int i = 0; i < numSamples; ++i)
     {
         const float tune = tuneSmoothed.getNextValue();
-        updatePhaseIncrement (tune);
-
         const float level = levelSmoothed.getNextValue();
         const float sustain = sustainSmoothed.getNextValue();
 
-        // Free-running triangle. Rate and amount track the knobs, including
-        // host automation, through the same 20 ms smoother as the other
-        // continuous parameters. Amount 0 is an exact 0, so a closed LFO
-        // cannot modulate anything even if a destination is added later.
-        // The panel does not label a destination, so cutoff, pitch, level,
-        // and the envelope do not read currentLfo.
+        // Free-running triangle. Rate, amount, and the destination mix track
+        // the parameters, including host automation. Amount 0 makes currentLfo
+        // an exact 0, so cutoff, pitch, and volume stay on the unmodulated path.
         const float lfoRateHz = lfoRateSmoothed.getNextValue();
         const float lfoDepth = lfoAmountSmoothed.getNextValue();
+        const float wCutoff = lfoCutoffMix.getNextValue();
+        const float wPitch = lfoPitchMix.getNextValue();
+        const float wVolume = lfoVolumeMix.getNextValue();
         currentLfo = lfoDepth * renderLfoSample (lfoPhase);
 
         if (currentSampleRate > 0.0)
@@ -874,6 +913,9 @@ void MySynthAudioProcessor::renderSamples (juce::AudioBuffer<float>& buffer, int
 
         if (lfoPhase >= 1.0)
             lfoPhase -= std::floor (lfoPhase);
+
+        const float pitchOffset = currentLfo * lfoPitchSemitones * wPitch;
+        updatePhaseIncrement (tune + pitchOffset);
 
         const float attack = envAttackParam != nullptr ? envAttackParam->load() : envAttackDefaultSeconds;
         const float decay = envDecayParam != nullptr ? envDecayParam->load() : envDecayDefaultSeconds;
@@ -890,7 +932,13 @@ void MySynthAudioProcessor::renderSamples (juce::AudioBuffer<float>& buffer, int
         envelopeLevel = env;
         const float amplitude = level * currentVelocity * outputGain * env;
 
-        const float cutoffHz = cutoffSmoothed.getNextValue();
+        float cutoffHz = cutoffSmoothed.getNextValue();
+        const float octaves = currentLfo * lfoCutoffOctaves * wCutoff;
+
+        // Skip the multiply at zero depth so the cutoff word is unchanged.
+        if (std::abs (octaves) > 0.0f)
+            cutoffHz *= std::exp2 (octaves);
+
         const float resonance = resonanceSmoothed.getNextValue();
         updateLowpass (cutoffHz, resonance);
 
@@ -919,6 +967,18 @@ void MySynthAudioProcessor::renderSamples (juce::AudioBuffer<float>& buffer, int
 
         // Keep filtering silence so resonance can ring out instead of clicking off.
         value = lowpassFilter.processSample (0, value);
+
+        // Tremolo sits on the output. Gain is 1 at zero depth, and 1 + lfo*amount
+        // otherwise, so it cannot go negative. Skipping the multiply at unity
+        // keeps amount 0 bit-identical to the unmodulated sample.
+        const float tremolo = currentLfo * wVolume;
+        currentTremoloGain = 1.0f;
+
+        if (std::abs (tremolo) > 0.0f)
+        {
+            currentTremoloGain = juce::jmax (0.0f, 1.0f + tremolo);
+            value *= currentTremoloGain;
+        }
 
         blockPeak = juce::jmax (blockPeak, std::abs (value));
 
@@ -949,6 +1009,7 @@ void MySynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
     resonanceSmoothed.setTargetValue (resonanceTarget);
     lfoRateSmoothed.setTargetValue (juce::jlimit (lfoRateMinHz, lfoRateMaxHz, lfoRateTarget));
     lfoAmountSmoothed.setTargetValue (juce::jlimit (0.0f, 1.0f, lfoAmountTarget));
+    updateLfoTargetMix (false);
 
     // Bypass holds the envelope at 0 and does not advance it. A held note
     // starts its attack from 0 on this first sounding block.
@@ -1002,6 +1063,7 @@ void MySynthAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
     }
 
     lfoModulation.store (currentLfo, std::memory_order_relaxed);
+    tremoloGain.store (currentTremoloGain, std::memory_order_relaxed);
 }
 
 void MySynthAudioProcessor::processBlockBypassed (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)
@@ -1068,6 +1130,9 @@ void MySynthAudioProcessor::setStateInformation (const void* data, int sizeInByt
 
             if (loadedVersion < 4)
                 applyLegacyLfoDefaults();
+
+            if (loadedVersion < 5)
+                applyLegacyLfoTargetDefault();
 
             apvts.state.setProperty ("stateVersion", stateVersion, nullptr);
         }
