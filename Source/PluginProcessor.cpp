@@ -968,15 +968,16 @@ void MySynthAudioProcessor::renderSamples (juce::AudioBuffer<float>& buffer, int
         // Keep filtering silence so resonance can ring out instead of clicking off.
         value = lowpassFilter.processSample (0, value);
 
-        // Tremolo sits on the output. Gain is 1 at zero depth, and 1 + lfo*amount
-        // otherwise, so it cannot go negative. Skipping the multiply at unity
-        // keeps amount 0 bit-identical to the unmodulated sample.
-        const float tremolo = currentLfo * wVolume;
+        // gain = 1 - amount * (1 - lfo) / 2, with the 20 ms volume mix.
+        // currentLfo is amount * lfo, so the duck is amount * (1 - lfo) / 2.
+        // Amount 0 and a closed mix are exactly 1. The gain never exceeds 1.
+        // Skipping the multiply at unity keeps amount 0 bit-identical.
+        const float duck = wVolume * (lfoDepth - currentLfo) * 0.5f;
         currentTremoloGain = 1.0f;
 
-        if (std::abs (tremolo) > 0.0f)
+        if (std::abs (duck) > 0.0f)
         {
-            currentTremoloGain = juce::jmax (0.0f, 1.0f + tremolo);
+            currentTremoloGain = 1.0f - duck;
             value *= currentTremoloGain;
         }
 

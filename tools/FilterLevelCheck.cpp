@@ -1669,6 +1669,7 @@ namespace
                 ratioMax = std::max (ratioMax, ratio);
                 ++used;
                 expect (ratio >= -1.0e-4f, "volume ratio went negative");
+                expect (ratio <= 1.0f + 1.0e-4f, "volume ratio exceeded the dry sample");
             }
 
             std::cout << "volume " << wet.minGain
@@ -1679,11 +1680,46 @@ namespace
 
             expect (wet.finite && dry.finite, "volume render was not finite");
             expect (wet.minGain >= -1.0e-6f, "tremolo gain went negative");
+            expect (wet.maxGain <= 1.0f + 1.0e-5f, "tremolo gain exceeded 1");
             expect (used > 100, "volume comparison had no loud samples");
             expect (ratioMax - ratioMin > 0.5f, "volume output did not change");
-            expect (ratioMin < 0.35f, "volume did not duck");
-            expect (ratioMax > 1.4f, "volume did not rise");
-            expect (ratioMax < 2.05f, "volume gain exceeded 1 + amount");
+            expect (ratioMin < 0.05f, "volume did not duck");
+            expect (ratioMax > 0.98f, "volume did not return to unity");
+            expect (ratioMax <= 1.0f + 1.0e-4f, "volume gain exceeded 1");
+        }
+
+        std::cout << "\nlfo volume headroom (amount 1, resonance 1)\n";
+        std::cout << "volumePeak waveform wetPeak dryPeak\n";
+
+        {
+            const float cutoffNote = (float) juce::MidiMessage::getMidiNoteInHertz (69);
+            const int sustainSamples = (int) std::ceil (sampleRate * 1.5);
+            const char* waveformNames[] = { "sine", "saw", "square", "triangle" };
+
+            for (int waveform : { 0, 2 })
+            {
+                const auto dry = holdNote (MySynthAudioProcessor::lfoTargetVolume, 0.0f, 4.0f,
+                                           cutoffNote, 1.0f, 69, waveform, sustainSamples, blockSize);
+                const auto wet = holdNote (MySynthAudioProcessor::lfoTargetVolume, 1.0f, 4.0f,
+                                           cutoffNote, 1.0f, 69, waveform, sustainSamples, blockSize);
+                float dryPeak = 0.0f;
+                float wetPeak = 0.0f;
+
+                for (float sample : dry.samples)
+                    dryPeak = std::max (dryPeak, std::abs (sample));
+
+                for (float sample : wet.samples)
+                    wetPeak = std::max (wetPeak, std::abs (sample));
+
+                std::cout << "volumePeak " << waveformNames[waveform]
+                          << ' ' << wetPeak
+                          << ' ' << dryPeak
+                          << '\n';
+
+                expect (dry.finite && wet.finite, "volume headroom render was not finite");
+                expect (wetPeak <= 1.0f, "volume peak exceeded full scale");
+                expect (wetPeak <= dryPeak, "volume peak exceeded the dry peak");
+            }
         }
 
         std::cout << "\nlfo target switch\n";

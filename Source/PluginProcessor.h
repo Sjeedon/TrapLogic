@@ -47,7 +47,8 @@ public:
     static constexpr int lfoTargetVolume = 2;
     // Amount 1 and a triangle peak of ±1 reach these depths.
     // Cutoff moves in octaves around the cutoff knob. Pitch is vibrato.
-    // Volume gain is max(0, 1 + lfo * amount), so amount 1 swings from 0 to 2.
+    // Volume gain is 1 - amount * (1 - lfo) / 2. Amount 1 swings from 0 to 1
+    // and never exceeds the dry signal.
     static constexpr float lfoCutoffOctaves = 4.0f;
     static constexpr float lfoPitchSemitones = 2.0f;
 
